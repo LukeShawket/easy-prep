@@ -18,3 +18,5 @@ dist/
 # IDE / Editor settings
 .vscode/
 .idea/
+__pycache__/
+*.py[cod]
