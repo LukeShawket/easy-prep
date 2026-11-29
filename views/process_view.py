@@ -352,12 +352,10 @@ class ProcessView:
 
         if default_txt:
             sql_editor.insert("1.0", default_txt)
-        else:
-            sql_editor.insert("1.0", "Enter your text here.")
 
         text = sql_editor.get("1.0", "end-1c")
         
-        return widget, text
+        return widget, sql_editor
 
     
 

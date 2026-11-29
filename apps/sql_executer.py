@@ -16,7 +16,7 @@ class QueryTool:
                                 "state": 1,
                                 "outer_frame_name": "Query Tool",
                                 "type": "entry_box",
-                                "default_text": "SELECT *\nFROM {table}\nLIMIT 10",
+                                "default_text": "SELECT *\nFROM '{table}'\nLIMIT 10",
                                 "return": None
                             }
 
@@ -35,7 +35,7 @@ class QueryTool:
 
     def process(self):
 
-        sql = self.input_items[0]["return"]
+        sql = self.input_items[0]["return"].get("1.0", "end-1c")
 
         result = None
 

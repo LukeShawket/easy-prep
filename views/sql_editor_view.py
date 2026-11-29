@@ -10,7 +10,7 @@ class SQLEditor(ScrolledText):
         # defined syntax tags
         self.tags = ("KEYWORD", "PAGINATION", "CONTROL_FLOW", "FUNCTION", "LOGICAL", "STRING", "COMMENT", "NUMBER", "OPERATOR")
 
-        # Configure visual tag styles (VS Code Dark Theme Palette)
+        # Configure visual tag styles
         self.text.tag_configure("KEYWORD", foreground="#569CD6", font=("Consolas", 10, "bold"))
         self.text.tag_configure("PAGINATION", foreground="#4EC9B0", font=("Consolas", 10, "bold"))
         self.text.tag_configure("CONTROL_FLOW", foreground="#C586C0", font=("Consolas", 10, "bold"))
