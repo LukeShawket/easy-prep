@@ -1,223 +1,213 @@
-import ttkbootstrap as ttk
-from ttkbootstrap.constants import *
-
-class HomeView:
-    def __init__(self, app):
-        self.app = app
-        self.btn_open_file = None
-        self.btn_open_folder = None
-
-    def build(self, frame):
-        self.create_statusbar(frame)
-        self.create_hero(frame)
-        self.create_drop_zone(frame)
-        self.create_bottom_section(frame)
-        
+from pathlib import Path
+from PyQt6.QtWidgets import (
+    QWidget,
+    QVBoxLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QFrame,
+    QFileDialog,
+)
+from PyQt6.QtCore import Qt, pyqtSignal
 
 
-    def create_hero(self, parent):
-        hero = ttk.Frame(parent)
-        hero.pack(fill=X, pady=(10, 20))
+class DropZoneFrame(QFrame):
+    file_dropped = pyqtSignal(str)
 
-        ttk.Label(
-            hero,
-            text="Your Workplace Name",
-            font=("Segoe UI", 20, "bold")
-        ).pack()
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("DropZone")
+        self.setAcceptDrops(True)
 
-        ttk.Label(
-            hero,
-            text="Import CSV, Excel, or text files to begin.",
-            font=("Segoe UI", 11),
-            bootstyle=SECONDARY
-        ).pack(pady=(5, 10))
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+            self.setProperty("dragging", True)
+            self.style().unpolish(self)
+            self.style().polish(self)
+        else:
+            event.ignore()
 
-        return hero
+    def dragLeaveEvent(self, event):
+        self.setProperty("dragging", False)
+        self.style().unpolish(self)
+        self.style().polish(self)
 
-    # =========================
-    # DROP ZONE
-    # =========================
+    def dropEvent(self, event):
+        self.setProperty("dragging", False)
+        self.style().unpolish(self)
+        self.style().polish(self)
 
-    def create_drop_zone(self, parent):
-
-        drop_frame = ttk.Labelframe(
-            parent,
-            text=" FILE IMPORT ",
-            padding=40,
-            bootstyle=PRIMARY
-        )
-
-        drop_frame.pack(fill=X)
-
-        ttk.Label(
-            drop_frame,
-            text="📄",
-            font=("Segoe UI Emoji", 40)
-        ).pack()
-
-        ttk.Label(
-            drop_frame,
-            text="Drop files here",
-            font=("Segoe UI", 18, "bold")
-        ).pack(pady=(10, 5))
-
-        ttk.Label(
-            drop_frame,
-            text="CSV • XLSX • TXT",
-            bootstyle=SECONDARY
-        ).pack()
-
-        buttons = ttk.Frame(drop_frame)
-        buttons.pack(pady=25)
-
-        self.btn_open_file = ttk.Button(
-            buttons,
-            text="Open File",
-            bootstyle=PRIMARY,
-            width=18
-        )
-        
-        self.btn_open_file.pack(side=LEFT, padx=5)
-
-        self.btn_open_folder = ttk.Button(
-            buttons,
-            text="Open Folder",
-            bootstyle=(OUTLINE, PRIMARY),
-            width=18
-        )
-        self.btn_open_folder.pack(side=LEFT, padx=5)
-
-        
-
-        return drop_frame
+        urls = event.mimeData().urls()
+        if urls:
+            local_path = urls[0].toLocalFile()
+            if local_path:
+                self.file_dropped.emit(local_path)
 
 
-    # BOTTOM CONTAINER
+class HomeView(QWidget):
+    file_selected = pyqtSignal(str)
+    folder_selected = pyqtSignal(str)
 
-    def create_bottom_section(self, parent):
-        bottom = ttk.Frame(parent)
-        bottom.pack(fill=BOTH, expand=True, pady=30)
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._build_ui()
 
-        self.create_recent_files(bottom)
-        self.create_quick_actions(bottom)
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(48, 32, 48, 32)
+        root.setSpacing(24)
 
-        return bottom
+        # Hero
+        hero = QVBoxLayout()
+        hero.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hero.setSpacing(6)
 
+        title = QLabel("Easy Prep")
+        title.setObjectName("HeroTitle")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-    # RECENT FILES
+        subtitle = QLabel("Import CSV, Excel, Parquet, JSON, or text files to begin.")
+        subtitle.setObjectName("MutedText")
+        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-    def create_recent_files(self, parent):
-        recent = ttk.Labelframe(
-            parent,
-            text=" Recent Files ",
-            padding=15
-        )
+        hero.addWidget(title)
+        hero.addWidget(subtitle)
+        root.addLayout(hero)
 
-        recent.pack(
-            side=LEFT,
-            fill=BOTH,
-            expand=True,
-            padx=(0, 10)
-        )
+        # Drop Zone
+        self.drop_zone = DropZoneFrame()
+        self.drop_zone.file_dropped.connect(self.file_selected.emit)
 
-        files = [
+        dz_layout = QVBoxLayout(self.drop_zone)
+        dz_layout.setContentsMargins(32, 40, 32, 40)
+        dz_layout.setSpacing(10)
+        dz_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        icon_label = QLabel("📄")
+        icon_label.setStyleSheet("font-size: 38px; background: transparent;")
+        icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        dz_title = QLabel("Drop files here")
+        dz_title.setStyleSheet("font-size: 18px; font-weight: 600; background: transparent;")
+        dz_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        dz_hint = QLabel("CSV • XLSX • XLS • PARQUET • JSON • TXT")
+        dz_hint.setObjectName("MutedText")
+        dz_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+        btn_row.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.btn_open_file = QPushButton("Open File")
+        self.btn_open_file.setObjectName("PrimaryButton")
+        self.btn_open_file.setMinimumWidth(160)
+        self.btn_open_file.clicked.connect(self._browse_file)
+
+        self.btn_open_folder = QPushButton("Open Folder")
+        self.btn_open_folder.setMinimumWidth(160)
+        self.btn_open_folder.clicked.connect(self._browse_folder)
+
+        btn_row.addWidget(self.btn_open_file)
+        btn_row.addWidget(self.btn_open_folder)
+
+        dz_layout.addWidget(icon_label)
+        dz_layout.addWidget(dz_title)
+        dz_layout.addWidget(dz_hint)
+        dz_layout.addSpacing(12)
+        dz_layout.addLayout(btn_row)
+
+        root.addWidget(self.drop_zone)
+
+        # Bottom Section (Recent Files + Quick Actions)
+        bottom = QHBoxLayout()
+        bottom.setSpacing(20)
+
+        bottom.addWidget(self._build_recent_files(), 1)
+        bottom.addWidget(self._build_quick_actions(), 1)
+
+        root.addLayout(bottom, 1)
+
+    def _build_recent_files(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("Card")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+
+        heading = QLabel("Recent Files")
+        heading.setObjectName("SectionTitle")
+        layout.addWidget(heading)
+
+        # Placeholder rows (we'll wire real persistence later)
+        self.recent_container = QVBoxLayout()
+        self.recent_container.setSpacing(8)
+        layout.addLayout(self.recent_container)
+
+        placeholder = [
             ("inventory.xlsx", "Today"),
             ("parts_master.csv", "Yesterday"),
-            ("pricing_update.xlsx", "2 days ago")
+            ("pricing_update.xlsx", "2 days ago"),
         ]
+        for filename, when in placeholder:
+            row = QHBoxLayout()
+            name_lbl = QLabel(f"📄 {filename}")
+            date_lbl = QLabel(when)
+            date_lbl.setObjectName("MutedText")
+            row.addWidget(name_lbl)
+            row.addStretch()
+            row.addWidget(date_lbl)
+            self.recent_container.addLayout(row)
 
-        for file, date in files:
-            row = ttk.Frame(recent)
-            row.pack(fill=X, pady=5)
+        layout.addStretch()
+        return card
 
-            ttk.Label(
-                row,
-                text=f"📄 {file}"
-            ).pack(side=LEFT)
+    def _build_quick_actions(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("Card")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
 
-            ttk.Label(
-                row,
-                text=date,
-                bootstyle=SECONDARY
-            ).pack(side=RIGHT)
+        heading = QLabel("Quick Actions")
+        heading.setObjectName("SectionTitle")
+        layout.addWidget(heading)
 
-        return recent
-
-
-    # QUICK ACTIONS
-
-    def create_quick_actions(self, parent):
-        actions = ttk.Labelframe(
-            parent,
-            text=" Quick Actions ",
-            padding=15
-        )
-
-        actions.pack(
-            side=RIGHT,
-            fill=BOTH,
-            expand=True
-        )
-
-        card_container = ttk.Frame(actions)
-        card_container.pack(fill=BOTH, expand=True)
-
-        cards = [
-            ("🧹 Clean Data", "Remove blanks and spaces"),
-            ("🔀 Split Columns", "Delimiter-based splitting"),
-            ("🔤 Format Text", "Upper, lower, title case")
+        actions = [
+            ("🧹 Clean Data", "Remove blanks, whitespace, and duplicates"),
+            ("🔀 Split Columns", "Delimiter-based column splitting"),
+            ("💻 SQL Query", "Query loaded sheets locally with DuckDB"),
         ]
+        for title_text, desc_text in actions:
+            item = QVBoxLayout()
+            item.setSpacing(2)
+            t = QLabel(title_text)
+            t.setStyleSheet("font-weight: 600;")
+            d = QLabel(desc_text)
+            d.setObjectName("MutedText")
+            item.addWidget(t)
+            item.addWidget(d)
+            layout.addLayout(item)
 
-        for title, desc in cards:
-            card = ttk.Frame(
-                card_container,
-                padding=12
-            )
+        layout.addStretch()
+        return card
 
-            card.pack(fill=X, pady=6)
-
-            ttk.Label(
-                card,
-                text=title,
-                font=("Segoe UI", 11, "bold")
-            ).pack(anchor=W)
-
-            ttk.Label(
-                card,
-                text=desc,
-                bootstyle=SECONDARY
-            ).pack(anchor=W)
-
-        return actions
-
-    # STATUS BAR
-
-    def create_statusbar(self, frame):
-        self.status = ttk.Frame(frame, padding=10)
-        self.status.pack(side=BOTTOM, fill=X)
-        self.status.widget_id = "non_delete"
-
-        self.status_label = ttk.Label(
-            self.status,
-            text=""
+    def _browse_file(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open Data File",
+            str(Path.home() / "Downloads"),
+            "Data Files (*.csv *.xlsx *.xls *.parquet *.pq *.json *.txt);;All Files (*)",
         )
-        self.status_label.pack(side=LEFT)
+        if path:
+            self.file_selected.emit(path)
 
-        self.progress = ttk.Progressbar(
-            self.status,
-            bootstyle="primary",
-            mode="indeterminate"
+    def _browse_folder(self):
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Open Folder",
+            str(Path.home() / "Downloads"),
         )
-
-    def update_status(self, _text=None, animate=False):
-
-        if _text:
-            self.status_label.configure(text=_text)
-
-        if animate:
-            self.progress.pack(side=RIGHT)
-            self.progress.start(2)
-        else:
-            self.progress.pack_forget()
-            self.progress.stop()
-            self.progress.configure(value=0)
+        if folder:
+            self.folder_selected.emit(folder)

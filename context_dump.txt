@@ -1,0 +1,2620 @@
+=== PROJECT TREE ===
+./
+  README.md
+  app.py
+  context_dump.txt
+  main.py
+  requirements.txt
+  apps/
+    data_validation.py
+    seperater.py
+    slicer.py
+    sql_executer.py
+    summarize.py
+    transformer.py
+  controllers/
+    view_controller.py
+  models/
+    workspace.py
+  services/
+    data_worker.py
+    export.py
+    parser.py
+    plugin_loader.py
+    sql_tokenizer.py
+  views/
+    addsheet_view.py
+    dashboard_view.py
+    export_view.py
+    global_view.py
+    home_view.py
+    process_view.py
+    scroll_frame.py
+    sql_editor_view.py
+    table_view.py
+
+=== FILE CONTENTS ===
+
+--- .\README.md ---
+<div align="center">
+
+# Easy Prep
+
+**A high-productivity desktop suite for rapid data transformation, multi-sheet SQL analytics, and low-code Python automation.**
+
+[![Python Version](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org/)
+[![UI Framework](https://img.shields.io/badge/UI-ttkbootstrap-107C41.svg)](https://ttkbootstrap.readthedocs.io/)
+[![Data Engine](https://img.shields.io/badge/Data-Pandas%20%7C%20DuckDB-150458.svg)](https://duckdb.org/)
+[![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+
+</div>
+
+---
+
+**Easy Prep** bridges the gap between manual Excel manipulations and full-scale data engineering. Designed for data analysts, business intelligence teams, and operational specialists, Easy Prep turns messy datasets into clean, report-ready tables using high-performance local processing, multi-file SQL joins, and automated GUI generation for custom script pipelines.
+
+---
+
+## Key Highlights
+
+### Dynamic Python Plugin Engine
+*Transform scripts into interactive desktop tools effortlessly.*
+- **Zero-Boilerplate GUI Generation:** Write standard Python data functions, and Easy Prep automatically generates corresponding UI controls (inputs, dropdowns, toggles) for end users.
+- **Extensible Architecture:** Package custom transformation logic, proprietary formulas, or company-specific cleaning rules into modular plugins.
+- **Low-Code Automation:** Allow non-technical team members to leverage custom Python logic without opening a terminal or modifying code.
+
+### Embedded DuckDB SQL Engine
+*Perform complex multi-sheet relational queries locally.*
+- **Cross-Sheet & Multi-File Analytics:** Query across multiple loaded Excel worksheets, CSVs, or DataFrames using standard SQL syntax.
+- **High-Performance In-Memory Joins:** Cross-reference tables, execute aggregations, and blend datasets instantly powered by DuckDB.
+- **Native SQL Syntax Highlighting:** Built-in SQL editor with tokenization and key-bindings for rapid ad-hoc data exploration.
+
+---
+
+## Interface Preview
+
+<div align="center">
+
+### Main Workspace
+<img width="100%" alt="Easy Prep Main Page" src="https://github.com/user-attachments/assets/8b66f8d1-e4fe-4dc2-a133-a4373821a769" />
+
+<br/><br/>
+
+### Data Profiling & Analytics Dashboard
+<img width="100%" alt="Easy Prep Dashboard" src="https://github.com/user-attachments/assets/537a6a7d-1330-47d2-9b19-1dedc96898d2" />
+
+</div>
+
+---
+
+## Core Features
+
+- **Automated Data Cleaning:** Standardize date formats, handle missing values, clean whitespace, and deduplicate records with instant UI controls.
+- **Modern Responsive UI:** Built with `ttkbootstrap` for a crisp visual interface with native dark/light theme support.
+- **Interactive Profiling:** Instant column distributions, data type detection, and summary statistics to catch data anomalies early.
+- **Local-First & Secure:** Processes data entirely in-memory on your local machine—ideal for confidential workplace files.
+
+---
+
+## Tech Stack
+
+<div align="center">
+
+| Component | Technology | Role |
+| :--- | :--- | :--- |
+| **Core Runtime** | ![Python](https://img.shields.io/badge/Python-3776AB?style=flat&logo=python&logoColor=white) | Application engine and execution runtime |
+| **Interface** | ![ttkbootstrap](https://img.shields.io/badge/ttkbootstrap-107C41?style=flat) | Modern desktop GUI component architecture |
+| **Data Engine** | ![Pandas](https://img.shields.io/badge/Pandas-150458?style=flat&logo=pandas&logoColor=white) | In-memory tabular manipulation and transformation |
+| **SQL Engine** | ![DuckDB](https://img.shields.io/badge/DuckDB-FFF000?style=flat&logo=duckdb&logoColor=black) | Fast multi-file relational querying and cross-referencing |
+
+</div>
+
+---
+
+## Getting Started
+
+### Prerequisites
+- **Python 3.9+** installed on your system.
+
+### Quick Start
+
+1. **Clone the repository:**
+   ```bash
+   git clone [https://github.com/LukeShawket/easy-prep.git](https://github.com/LukeShawket/easy-prep.git)
+   cd easy-prep
+
+
+--- .\app.py ---
+# Libraries
+import ttkbootstrap as ttk
+from ttkbootstrap.constants import *
+from pathlib import Path
+import ast
+
+# Controllers
+import controllers.view_controller as c_view
+
+# Services
+from services.parser import Parser
+from services.plugin_loader import load_plugins
+from services.data_worker import DataWorker
+
+# Models
+import models.workspace as w_space
+
+
+
+
+
+class App():
+    def __init__(self, reset_callback):
+
+        # Initialize
+        self.app = ttk.Window(title="Easy Prep",themename="darkly",size=(1200, 800))
+        self.reset_callback = reset_callback
+        # Insert more tools here and drop your .py file in tools folder
+        self.worker = DataWorker(self.app)
+        self.work_space = w_space.WorkSpace()
+        self.ctrl_view = c_view.ContrllerView(app=self.app, w_space=self.work_space, worker=self.worker)
+        
+        self.app_base = self.get_app_dict()
+        self.apps = load_plugins(app_base=self.app_base)
+
+        # Core starts here.
+        self.run_app()
+
+        self.app.mainloop()
+
+    def run_app(self):
+        self.ctrl_view.start_app(parse_callback=self.parse_file)
+        self.ctrl_view.apps = self.apps
+
+     
+    def parse_file(self, path):
+
+        self.worker.run(
+            tasks=lambda: self.parse_task(path),
+            progress=self.ctrl_view.show_progress,
+            done=self._file_loaded,
+            p_text="Loading..."
+        )
+
+
+    def parse_task(self, path):
+
+        parser = Parser()
+        data = parser.parse_file(path)
+
+        self.result = (data, parser)
+
+
+    def _file_loaded(self):
+
+        data, parser = self.result
+
+        self.work_space.load_work_space_data(
+            data=data,
+            parser=parser
+        )
+
+        self.work_space.register_tables()
+
+        self.ctrl_view.load_dashboard()
+
+
+    def get_app_dict(self):
+        result = {}
+        for tools_file in Path("apps").glob("*.py"):
+            with open(tools_file, "r", encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+
+            clss = [node.name for node in ast.walk(tree) if isinstance(node, ast.ClassDef)]
+
+
+            if clss:
+                 result[tools_file.stem] = clss[0]
+
+        return result
+
+
+
+        
+    def destroy(self, event=None):
+            self.app.destroy()
+            self.reset_callback()
+
+--- .\main.py ---
+import app as _app
+
+app = None
+
+def start_app():
+    global app
+    app = _app.App(reset_callback=reset_app)
+
+
+def reset_app():
+
+    start_app()
+
+start_app()
+
+
+
+--- .\requirements.txt ---
+[ERROR READING: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte]
+
+--- .\apps\data_validation.py ---
+import pandas as pd
+
+class Validater:
+
+    def __init__(self):
+
+        self.b_name = "Data Validation"
+        self.title = "Validation"
+        self.default_path = "C:/Users/fxiaowuk/Downloads"
+        
+        self.input_items = [
+                            {
+                                "id": 1,
+                                "state": 1,
+                                "field_name": "Add Columns",
+                                "type": "check",
+                                "notify_true": "Select Columns",
+                                "notify_false": "All Columns",
+                                "content": "continue",
+                                "return": None
+                            },
+                            {
+                                "id": 2,
+                                "state": 1,
+                                "field_name": "Add Validation",
+                                "type": "check",
+                                "notify_true": "Select Validation",
+                                "notify_false": "All Validation",
+                                "content": "continue",
+                                "return": None
+                            },
+                            {
+                                "id": 3,
+                                "parent_id": 2,
+                                "depend_value": True,
+                                "state": 2,
+                                "frame_name": " Add Options ",
+                                "type": "multi-select",
+                                "content": ["Data Type", "Empty Fields", "Format", "Uniqueness", "Range"],
+                                "return": None
+                            },
+                            {
+                                "id": 4,
+                                "parent_id": 1,
+                                "depend_value": True,
+                                "state": 2,
+                                "frame_name": "Add Columns",
+                                "type": "multi-select",
+                                "content": "columns",
+                                "layout": "horizontal",
+                                "return": ""
+                            }
+
+        ]
+
+
+
+    
+    def start_app(self, df=None, db=None):
+        self.validate_types = self.input_items[2]["return"]
+        self.columns = self.input_items[3]["return"]
+
+        new_df = self.process(df)
+
+        return new_df
+        
+
+    def process(self, df):
+
+        if not self.columns:
+            self.columns = df.columns
+        if not self.validate_types:
+            self.validate_types = self.input_items[2]["content"]
+
+        results = []
+
+        for col in self.columns:
+            if col not in df.columns:
+                continue
+
+            col_result = {
+                "Column": col
+            }
+
+            series = df[col]
+
+            # Data Type Validation
+            if "Data Type" in self.validate_types:
+                col_result["Data Type"] = str(series.dtype)
+
+            # Empty Fields Validation
+            if "Empty Fields" in self.validate_types:
+                col_result["Empty Fields"] = int(series.isna().sum())
+
+            # Format Validation
+            if "Format" in self.validate_types:
+                # Example: count non-string values for object columns
+                if series.dtype == "object":
+                    invalid_format = series[~series.fillna("").astype(str).str.strip().ne("")]
+                    col_result["Format"] = f"{len(invalid_format)} potential issues"
+                else:
+                    col_result["Format"] = "N/A"
+
+            # Uniqueness Validation
+            if "Uniqueness" in self.validate_types:
+                duplicate_count = int(series.duplicated().sum())
+                col_result["Uniqueness"] = duplicate_count
+
+            # Range Validation
+            if "Range" in self.validate_types:
+                if pd.api.types.is_numeric_dtype(series):
+                    col_result["Range"] = f"{series.min()} - {series.max()}"
+                else:
+                    col_result["Range"] = "N/A"
+
+            results.append(col_result)
+
+        df = pd.DataFrame(results)
+
+        return df
+
+--- .\apps\seperater.py ---
+import pandas as pd
+
+class Seperater:
+
+    def __init__(self):
+
+        self.b_name = "Split by Delimiter"
+        self.title = " DELIMITER "
+        self.default_path = "C:/Users/fxiaowuk/Downloads"
+
+        self.input_items = [
+                            {
+                                "id": 1,
+                                "state": 1,
+                                "field_name": "Select a Delimiter",
+                                "type": "combo",
+                                "content": [",", "|", "\t", ";",":", "^", "%", "@"],
+                                "return": None
+                            },
+                            {
+                                "id": 2,
+                                "state": 1,
+                                "field_name": "Add Columns",
+                                "type": "check",
+                                "notify_true": "Selected Columns",
+                                "notify_false": "All Columns",
+                                "content": "continue",
+                                "return": None
+                            },
+                            {
+                                "id": 3,
+                                "parent_id": 2,
+                                "depend_value": True,
+                                "state": 2,
+                                "frame_name": "Add Columns",
+                                "type": "multi-select",
+                                "content": "columns",
+                                "return": None
+                            }
+
+        ]
+
+        self.delimiter = None
+        self.columns = None
+
+
+
+    
+    def start_app(self, df=None, db=None):
+        self.delimiter = self.input_items[0]["return"]
+        self.columns = self.input_items[2]["return"]
+
+        new_df = self.process(df)
+
+        return new_df
+        
+
+    def process(self, df):
+        if self.columns:
+            new_df = df[self.columns]
+        else:
+            new_df = df
+
+        # Remove existing delimiter columns
+        new_df = new_df.loc[:, ~new_df.columns.astype(str).str.startswith("delim_")]
+
+        if not self.delimiter:
+            return new_df
+
+        result = pd.DataFrame(index=new_df.index)
+
+        for i, col in enumerate(new_df.columns):
+            result[col] = new_df[col]
+
+            if i < len(new_df.columns) - 1:
+                result[f"delim_{i}"] = self.delimiter
+
+        return result
+
+--- .\apps\slicer.py ---
+
+
+class Slicer:
+
+    def __init__(self):
+
+        self.b_name = "Slice Data"
+        self.title = "DATA SLICER"
+        self.default_path = "C:/Users/fxiaowuk/Downloads"
+                
+        self.input_items = [
+                            {
+                                "id": 1,
+                                "state": 1,
+                                "field_name": "Select a Delimiter",
+                                "type": "combo",
+                                "content": [",", "|", "\t", ";",":", "^", "%", "@"],
+                                "return": None
+                            },
+                            {
+                                "id": 2,
+                                "state": 1,
+                                "field_name": "Add Columns",
+                                "type": "check",
+                                "notify_true": "Selected Columns",
+                                "notify_false": "All Columns",
+                                "content": "continue",
+                                "return": None
+                            },
+                            {
+                                "id": 3,
+                                "parent_id": 2,
+                                "depend_value": True,
+                                "state": 2,
+                                "frame_name": "Add Columns",
+                                "type": "multi-select",
+                                "content": "columns",
+                                "return": None
+                            }
+
+        ]
+
+        self.delimiter = None
+        self.columns = None
+
+
+
+    
+    def start_app(self, df=None, db=None):
+        self.delimiter = self.input_items[0]["return"]
+        self.columns = self.input_items[2]["return"]
+
+        new_df = self.process(df)
+
+        return new_df
+        
+
+    def process(self, df):
+
+        return df
+
+--- .\apps\sql_executer.py ---
+from duckdb import DuckDBPyConnection
+from pandas import DataFrame
+
+class QueryTool:
+
+    def __init__(self):
+
+        self.b_name = "Query Tool"
+        self.title = "QUERY TOOL"
+        self.default_path = "C:/Users/fxiaowuk/Downloads"
+        self.db: DuckDBPyConnection = None
+                
+        self.input_items = [
+                            {
+                                "id": 1,
+                                "state": 1,
+                                "outer_frame_name": "Query Tool",
+                                "type": "entry_box",
+                                "default_text": "SELECT *\nFROM '{table}'\nLIMIT 10",
+                                "return": None
+                            }
+
+        ]
+
+
+
+    
+    def start_app(self, df=None, db=None):
+        self.db = db
+
+        new_df = self.process()
+
+        return new_df
+        
+
+    def process(self):
+
+        sql = self.input_items[0]["return"].get("1.0", "end-1c")
+
+        result = None
+
+        try:
+            result = self.db.execute(sql).df()
+            return result
+
+        except Exception as e:
+            print(e)
+            return DataFrame({
+                "Error": [str(e)]
+            })
+
+--- .\apps\summarize.py ---
+import pandas as pd
+
+class Seperater:
+
+    def __init__(self):
+
+        self.b_name = "Quick Summarize"
+        self.title = " SUMMARIZE "
+        self.default_path = "C:/Users/fxiaowuk/Downloads"
+                
+        self.input_items = [
+                            {
+                                "id": 1,
+                                "state": 1,
+                                "field_name": "Select a Delimiter",
+                                "type": "combo",
+                                "content": [",", "|", "\t", ";",":", "^", "%", "@"],
+                                "return": None
+                            },
+                            {
+                                "id": 2,
+                                "state": 1,
+                                "field_name": "Add Columns",
+                                "type": "check",
+                                "notify_true": "Selected Columns",
+                                "notify_false": "All Columns",
+                                "content": "continue",
+                                "return": None
+                            },
+                            {
+                                "id": 3,
+                                "parent_id": 2,
+                                "depend_value": True,
+                                "state": 2,
+                                "frame_name": "Add Columns",
+                                "type": "multi-select",
+                                "content": "columns",
+                                "return": None
+                            }
+
+        ]
+
+        self.delimiter = None
+        self.columns = None
+
+
+
+    
+    def start_app(self, df=None, db=None):
+        self.delimiter = self.input_items[0]["return"]
+        self.columns = self.input_items[2]["return"]
+
+        new_df = self.process(df)
+
+        return new_df
+        
+
+    def process(self, df):
+
+        return df
+
+--- .\apps\transformer.py ---
+
+
+class Transformer:
+
+    def __init__(self):
+
+        self.b_name = "Transform Data"
+        self.title = "TRANSFORMER"
+        self.default_path = "C:/Users/fxiaowuk/Downloads"
+                
+        self.input_items = [
+                            {
+                                "id": 1,
+                                "state": 1,
+                                "field_name": "Select a Delimiter",
+                                "type": "combo",
+                                "content": [",", "|", "\t", ";",":", "^", "%", "@"],
+                                "return": None
+                            },
+                            {
+                                "id": 2,
+                                "state": 1,
+                                "field_name": "Add Columns",
+                                "type": "check",
+                                "notify_true": "Selected Columns",
+                                "notify_false": "All Columns",
+                                "content": "continue",
+                                "return": None
+                            },
+                            {
+                                "id": 3,
+                                "parent_id": 2,
+                                "depend_value": True,
+                                "state": 2,
+                                "frame_name": "Add Columns",
+                                "type": "multi-select",
+                                "content": "columns",
+                                "return": None
+                            }
+
+        ]
+
+        self.delimiter = None
+        self.columns = None
+
+
+
+    
+    def start_app(self, df=None, db=None):
+        self.delimiter = self.input_items[0]["return"]
+        self.columns = self.input_items[2]["return"]
+
+        new_df = self.process(df)
+
+        return new_df
+        
+
+    def process(self, df):
+
+        return df
+
+--- .\controllers\view_controller.py ---
+from tkinter import filedialog
+from ttkbootstrap.constants import *
+import ttkbootstrap as ttk
+
+from services.export import Exporter as ext
+from services.data_worker import DataWorker
+
+from models.workspace import WorkSpace
+
+import views.global_view as v_g
+import views.home_view as v_h
+import views.dashboard_view as v_d
+from views.scroll_frame import ScrollableFrame
+import views.process_view as v_p
+import views.table_view as v_pre
+import views.export_view as v_exp
+import views.addsheet_view as v_add
+
+class ContrllerView:
+
+    def __init__(self, app, w_space: WorkSpace, worker: DataWorker):
+        self.main_frame = None
+        self.file_path = None
+        self.folder_path = None
+        self.work_space = w_space
+        self.worker = worker
+
+        self.current_app_name = None
+        self.current_app = None
+        self.confirm_btn = None
+        self.apps = []
+        self.funcs = {}
+        self.vars = None
+        self.processed_df = None
+
+        self.current_view = ""
+        self.showing_tool_content = False
+
+        self.v_global = v_g.GlobalView(app=app)
+        self.v_home = v_h.HomeView(app=app)
+        self.v_dashboard = v_d.DashboardView()
+        self.v_process = v_p.ProcessView()
+        self.v_preview = v_pre.Preview()
+        self.v_export = v_exp.ExportView()
+        self.v_addsheet = v_add.AddSheetView()
+        
+        self.main_frame = self.v_global.content_frame
+
+
+    def start_app(self, parse_callback):
+
+        self.v_home.build(self.main_frame)
+        self.v_dashboard.table_view = self.v_preview
+
+        self.funcs["preview"] = self.preview
+        self.funcs["clear"] = self.clear
+        self.funcs["view"] = self.view_original
+        self.funcs["export"] = self.click_export
+        self.funcs["addsheet"] = self.add_sheet
+
+        self.v_home.btn_open_file.config(command=lambda: self.ask_file(func=parse_callback))
+        self.v_home.btn_open_folder.config(command=self.ask_folder)
+ 
+
+    def ask_file(self, func):
+        self.file_path = filedialog.askopenfilename()
+
+        if self.file_path:
+            func(self.file_path)
+
+    def ask_folder(self, func):
+        self.folder_path = filedialog.askdirectory()
+
+
+    def load_dashboard(self):
+
+        self.v_global.clear_content()
+        self.v_global.add_global_buttons()
+
+        self.v_dashboard.create_dashboard_frame(content_frame=self.main_frame)
+        self.v_dashboard.create_workspace_header(sheet_count=self.work_space.sheet_count, 
+                                                 row_count= self.work_space.current_row_count, 
+                                                 column_count=self.work_space.current_columns_count, 
+                                                 file_size=self.work_space.memo_usage
+                                                 )
+        self.v_dashboard.create_workspace_main(_type=self.work_space.file_type, 
+                                               data=self.work_space.raw_data, 
+                                               display_table=self.work_space.current_sheet,
+                                               act_names=self.get_app_names(),
+                                               scrll=ScrollableFrame
+                                               )
+        
+        # Assign sheet buttons
+        for btn in self.v_dashboard.sheet_buttons:
+            btn.configure(command=lambda b=btn: self.update_dashboard(b=b))
+
+        sheet_name = str(self.v_dashboard.sheet_buttons[0].cget("text"))
+        self.work_space.update_current_data(sheet_name)
+
+        # Assign action buttons
+        for btn in self.v_dashboard.act_buttons:
+                    btn.configure(command=lambda b=btn: self.update_process_panel(b=b))
+
+
+        self.v_home.update_status(_text=f"Loaded file type: {self.work_space.file_type} | Sheet: {self.work_space.current_sheet_name} | Status: Ready")
+
+
+    def update_dashboard(self, b):
+        self.v_process = v_p.ProcessView()
+        b.configure(bootstyle=PRIMARY)
+        self.current_btn = b
+        sheet_name = str(b.cget("text"))
+        self.work_space.update_current_data(sheet_name)
+
+        if len(self.v_dashboard.sheet_buttons) > 1:
+            for btn in self.v_dashboard.sheet_buttons:
+                if btn != b:
+                    btn.configure(bootstyle=(OUTLINE, PRIMARY))
+
+        for title, item in self.v_dashboard.updatables.items():
+            if title == "Rows":
+                item.configure(text=self.work_space.current_row_count)
+            elif title == "Columns":
+                item.configure(text=self.work_space.current_columns_count)
+
+        self.v_dashboard.work_panel(parent=self.v_dashboard.workspace,data=self.work_space.current_sheet)
+
+        for btn in self.v_dashboard.act_buttons:
+            btn.configure(bootstyle=(OUTLINE, PRIMARY))
+
+
+        self.v_home.update_status(_text=f"Sheet: {self.work_space.current_sheet_name}")
+
+
+
+    def get_app_names(self):
+        app_names = []
+        for app in self.apps:
+            app_names.append(app.b_name)
+
+        return app_names
+
+    def update_process_panel(self, b=None):
+
+        self.v_process = v_p.ProcessView()
+
+        if b:
+            self.current_app_name = b.cget("text")
+            b.configure(bootstyle=PRIMARY)
+
+            if len(self.v_dashboard.act_buttons) > 1:
+                for btn in self.v_dashboard.act_buttons:
+                    if btn != b:
+                        btn.configure(bootstyle=(OUTLINE, PRIMARY))
+
+        
+
+        for app in self.apps:
+            if self.current_app_name == app.b_name:
+                self.current_app = app
+                self.vars = self.v_process.process_panel(
+                    title=f" {self.current_app.title} ",
+                    frame=self.v_dashboard.work_frame,
+                    fields=self.current_app.input_items,
+                    scrl = ScrollableFrame,
+                    cls=self.work_space.current_columns,
+                    funcs=self.funcs,
+                    sheet_name=self.work_space.current_sheet_name
+                )
+
+        self.current_app.__init__()
+
+
+        self.v_home.update_status(_text=f"Sheet: {self.work_space.current_sheet_name} | Action: {self.current_app_name}")
+
+
+    def preview(self):
+        if self.current_view != "" and self.current_view != "preview":
+            self.showing_tool_content = False
+        self.current_view = "preview"
+        self.tool_update()
+
+    def view_original(self):
+        if self.current_view != "" and self.current_view != "view":
+            self.showing_tool_content = False
+        self.current_view = "view"
+        self.tool_update()
+
+    def add_sheet(self):
+        if self.current_view != "" and self.current_view != "addsheet":
+            self.showing_tool_content = False
+        self.current_view = "addsheet"
+        self.tool_update()
+
+    def click_export(self):
+        if self.current_view != "" and self.current_view != "export":
+            self.showing_tool_content = False
+        self.current_view = "export"
+        self.tool_update()
+
+
+    def clear(self):
+        self.showing_tool_content = False
+        self.current_view = ""
+        self.update_process_panel()
+
+
+    def tool_update(self):
+        frame = self.v_dashboard.work_frame
+        toolbar = self.v_process.toolbar
+
+        if frame:
+            for widget in frame.winfo_children():
+                if getattr(widget, "widget_id", None) == "view":
+                    widget.destroy()
+
+        if not self.showing_tool_content:
+
+            self.showing_tool_content = True
+            if self.confirm_btn:
+                self.confirm_btn.destroy()
+                self.confirm_btn = None
+
+            if frame:
+                for widget in frame.winfo_children():
+                    if widget != toolbar:
+                        widget.pack_forget()
+
+            self.set_app_variables()
+
+            if self.current_view == "preview":
+                self.processed_df = self.current_app.start_app(df=self.work_space.current_sheet, db=self.work_space.db)
+                self.v_preview.preview_process(frame, self.processed_df)
+            elif self.current_view == "view":
+                self.v_preview.preview_process(frame, self.work_space.current_sheet)
+            elif self.current_view == "addsheet":
+                self.v_addsheet.load_sheet_items(frame=frame)
+                if not self.confirm_btn:
+                    self.confirm_btn = ttk.Button(toolbar,text="Confirm",width=10,bootstyle=SECONDARY,command=self.confirm_addsheet)
+                self.confirm_btn.pack(side=LEFT)
+            elif self.current_view == "export":
+                default_path = self.current_app.default_path
+                self.v_export.load_export_items(frame=frame, path=default_path)
+                if not self.confirm_btn:
+                    self.confirm_btn = ttk.Button(toolbar,text="Confirm",width=10,bootstyle=SECONDARY,command=self.confirm_export)
+                self.confirm_btn.pack(side=LEFT)
+
+
+        else:
+            if self.confirm_btn:
+                self.confirm_btn.destroy()
+                self.confirm_btn = None
+            self.current_view = ""
+            self.showing_tool_content = False
+            if frame:
+                for widget in frame.winfo_children():
+                    if widget != toolbar:
+                        widget.pack(fill=BOTH, expand=True)
+
+
+    def set_app_variables(self):
+
+        items_by_id = {item["id"]: item for item in self.current_app.input_items}
+        for id, obj in self.vars.items():
+            item = items_by_id.get(id)
+            if not item:
+                continue
+
+            if isinstance(obj, dict):
+
+                item["return"] = [btn_name for btn_name, value in obj.items() if value.get()]
+            elif isinstance(obj, (ttk.IntVar, ttk.StringVar, ttk.DoubleVar, ttk.BooleanVar)):
+                item["return"] = obj.get()
+            else:
+                item["return"] = obj
+
+
+    def confirm_export(self):
+
+        self.set_app_variables()
+        export_schema = self.v_export.get_export_values()
+        file_name = export_schema["file_name"]
+        folder_path = export_schema["folder_path"]
+    
+        self.worker.run(
+            tasks=[self.run_plugin, lambda:self.export(exp_schema=export_schema)],
+            progress=self.show_progress,
+            p_text=f"{file_name} is being exported...",
+            c_text=f"{file_name} is exported at {folder_path}"
+        )
+
+    def export(self, exp_schema):
+
+        ext.export(df=self.processed_df, export_schema=exp_schema)
+
+
+    def confirm_addsheet(self):
+
+        self.set_app_variables()
+
+        self.worker.run(
+            tasks=self.run_plugin,
+            progress=self.show_progress,
+            done=self.update_after_addsheet,
+            p_text="New sheet is being added..."
+        )
+
+
+    def update_after_addsheet(self):
+        
+        export_schema=self.v_addsheet.get_file_meta()
+
+        file_name = export_schema['file_name']
+        is_owerwrite = export_schema['overwrite']
+
+        if not is_owerwrite:
+            if file_name in self.work_space.raw_data:
+                self.v_home.update_status(_text="This sheet name already exist in sheets. If you want to overwrite existing sheet, select owerwrite option.")
+            else:
+                self.work_space.raw_data[file_name] = self.processed_df
+                self.v_dashboard.add_new_sheet(text=file_name)
+                self.v_dashboard.scroll_sheets_view(value=1.0)
+
+                self.update_dashboard(b=self.v_dashboard.sheet_buttons[-1])
+                # Assign sheet buttons
+                for btn in self.v_dashboard.sheet_buttons:
+                    btn.configure(command=lambda b=btn: self.update_dashboard(b=b))
+        else:
+            self.work_space.raw_data[self.work_space.current_sheet_name] = self.processed_df
+
+            self.update_dashboard(b=self.current_btn)
+            # Assign sheet buttons
+            for btn in self.v_dashboard.sheet_buttons:
+                btn.configure(command=lambda b=btn: self.update_dashboard(b=b))
+
+            current_btn_index = self.v_dashboard.sheet_buttons.index(self.current_btn)
+            scroll_val = round(current_btn_index/len(self.v_dashboard.sheet_buttons), 1)
+            self.v_dashboard.scroll_sheets_view(value=scroll_val)
+
+
+
+    def show_progress(self, _text=None, animate=False):
+        self.v_home.update_status(_text=_text, animate=animate)
+
+
+    def run_plugin(self):
+        self.processed_df = self.current_app.start_app(df=self.work_space.current_sheet, db=self.work_space.db)
+
+            
+
+
+
+
+
+        
+                        
+
+--- .\models\workspace.py ---
+from services.parser import Parser
+import duckdb
+
+class WorkSpace:
+
+    def __init__(self):
+
+        # Initial
+        self.raw_data = None
+        self.file_type = None
+        self.memo_usage = None
+        self.sheet_count = None
+        self.db = duckdb.connect()
+
+        # Updatable
+        self.current_sheet = None
+        self.current_sheet_name = None
+        self.current_row_count = None
+        self.current_columns_count = None
+        self.current_columns = None
+
+    def load_work_space_data(self, data, parser: Parser):
+
+        self.raw_data = data
+        self.file_type = parser.flag
+        self.memo_usage = parser.get_memory_usage()
+        self.sheet_count = parser.get_sheet_count()
+
+        self.current_sheet, self.current_sheet_name = parser.get_first_table()
+        self.current_row_count = len(self.current_sheet)
+        self.current_columns = self.current_sheet.columns.tolist()
+        self.current_columns_count = len(self.current_sheet.columns)
+
+    def update_current_data(self, name):
+
+        self.current_sheet_name = name
+        self.current_sheet = self.raw_data[name]
+        self.current_sheet_name = name
+        self.current_row_count = len(self.current_sheet)
+        self.current_columns_count = len(self.current_sheet.columns)
+        self.current_columns = self.current_sheet.columns.tolist()
+
+        print(f"data types: {self.current_sheet.dtypes}")
+
+
+    def register_tables(self):
+
+        for name, df in self.raw_data.items():
+            self.db.register(name, df)
+
+        return self.db
+
+--- .\services\data_worker.py ---
+import threading
+import queue
+
+class DataWorker:
+    def __init__(self, root):
+        self.root = root
+        self.worker = None
+        self.task_queue = queue.Queue()
+        self.progress_callback = None
+        self.done_callback = None
+        self.c_text = None
+
+    def run(self, tasks, progress=None, done=None, p_text=None, c_text=None):
+
+        self.progress_callback = progress
+        self.done_callback = done
+        self.c_text = c_text
+
+        # Show progress UI immediately before starting thread work
+        if progress:
+            progress(_text=p_text, animate=True)
+            
+        # Force Tkinter to update the display so the bar appears instantly
+        self.root.update_idletasks()
+
+        # Run tasks
+        self.run_tasks(tasks=tasks)
+
+        # What happens when the task is running and done
+        self.poll_progress()
+
+    def poll_progress(self):
+
+        if self.is_worker_running():
+            self.root.after(100, self.poll_progress)
+            print("progress running...")
+
+        else:
+
+            if self.progress_callback:
+                self.progress_callback(_text=self.c_text, animate=False)
+                print("progress stopped...")
+
+            if self.done_callback:
+                self.done_callback()
+
+
+    def is_worker_running(self) -> bool:
+        return self.worker is not None and self.worker.is_alive()
+
+    def worker_loop(self):
+
+        while not self.task_queue.empty():
+            task = self.task_queue.get()
+            try:
+                task()
+            except Exception as e:
+                print(f"Task failed with error: {e}")
+            finally:
+                self.task_queue.task_done()
+
+
+    def run_tasks(self, tasks):
+        if not isinstance(tasks, list):
+            tasks = [tasks]
+
+        for task in tasks:
+            self.task_queue.put(task)
+
+        if not self.is_worker_running():
+
+            self.worker = threading.Thread(
+                target=self.worker_loop,
+                daemon=True
+            )
+
+            self.worker.start()
+
+
+
+--- .\services\export.py ---
+import pandas as pd
+from pathlib import Path
+
+class Exporter:
+
+    @staticmethod
+    def export(df, export_schema):
+        file_name = export_schema["file_name"]
+        export_format = export_schema["format"].lower()
+        include_header = export_schema["include_header"]
+        include_index = export_schema["include_index"]
+        folder_path = Path(export_schema["folder_path"])
+
+        folder_path.mkdir(parents=True, exist_ok=True)
+
+
+        file_path = folder_path / f"{file_name}.{export_format}"
+
+        if export_format == "xlsx":
+            df.to_excel(file_path, header=include_header, index=include_index)
+
+        elif export_format == "csv":
+            df.to_csv(file_path, header=include_header, index=include_index)
+
+        elif export_format == "txt":
+            if include_header:
+                lines = df.to_string(header=include_header, index=include_index)
+                
+                with open(file_path, "w", encoding="utf-8") as f:
+                    f.write(lines)
+            else:
+                lines = []
+                
+                for _, row in df.iterrows():
+                    lines.append("".join(map(str, row.fillna(""))))
+
+                with open(file_path, "w", encoding="utf-8") as f:
+                    f.write("\n".join(lines))
+
+        elif export_format == "json":
+            df.to_json(file_path, orient="records", indent=4)
+
+        else:
+            raise ValueError(f"Unsupported format: {export_format}")
+
+--- .\services\parser.py ---
+import os
+from pathlib import Path
+import pandas as pd
+
+
+class Parser:
+
+    def __init__(self):
+        self.data = {} 
+        self.file_name = ""
+        self.flag = ""
+        self.file_path = None
+
+    def parse_file(self, file_path):
+        self.file_path = file_path
+        if not self.file_path:
+            return {}
+
+        self.file_name = Path(self.file_path).stem
+        ext = Path(self.file_path).suffix.lower()
+
+        # 1. JSON Files
+        if ext == ".json":
+            try:
+                # First attempt: standard pandas JSON parser
+                df = pd.read_json(self.file_path)
+            except Exception:
+                try:
+                    # Fallback attempt: line-delimited JSON (JSONL)
+                    df = pd.read_json(self.file_path, lines=True)
+                except Exception as e:
+                    print(f"JSON Import Error: {e}")
+                    df = pd.DataFrame()
+
+            self.data = {self.file_name: df}
+            self.flag = "json"
+
+        # 2. Parquet Files
+        elif ext in [".parquet", ".pq"]:
+            try:
+                df = pd.read_parquet(self.file_path)
+                self.data = {self.file_name: df}
+                self.flag = "parquet"
+            except Exception as e:
+                print(f"Parquet Import Error: {e}")
+                self.data = {}
+                self.flag = ""
+
+        # 3. CSV Files
+        elif ext == ".csv":
+            df = pd.read_csv(self.file_path)
+            self.data = {self.file_name: df}
+            self.flag = "csv"
+
+        # 4. Excel Files (.xlsx, .xls)
+        elif ext in [".xlsx", ".xls"]:
+            self.data = pd.read_excel(self.file_path, sheet_name=None)
+            self.flag = "sheets" if len(self.data) > 1 else "sheet"
+
+        # 5. Text Files (.txt)
+        elif ext == ".txt":
+            try:
+                df = pd.read_csv(file_path, sep=None, engine="python")
+            except Exception:
+                try:
+                    with open(
+                        file_path, "r", encoding="utf-8", errors="ignore"
+                    ) as f:
+                        df = pd.DataFrame({"text": f.read().splitlines()})
+                except Exception as inner_error:
+                    df = pd.DataFrame()
+                    print(f"TXT Import Error: {inner_error}")
+
+            self.data = {self.file_name: df}
+            self.flag = "text"
+
+        else:
+            print(f"Unsupported file type: {ext}")
+            self.data = {}
+            self.flag = ""
+
+        return self.data
+
+    def get_first_table(self):
+        if not self.data:
+            return None, ""
+        first_sheet_name = next(iter(self.data))
+        first_table = self.data[first_sheet_name]
+        return first_table, first_sheet_name
+
+    def get_sheet_count(self):
+        return len(self.data)
+
+    def get_memory_usage(self):
+        file_size = os.path.getsize(self.file_path)
+        return round((file_size / 1024) / 1024, 2)
+
+--- .\services\plugin_loader.py ---
+import importlib
+
+
+def load_plugins(app_base:dict):
+    apps = []
+    for i, (mdl_name, cls_name) in enumerate(app_base.items(), start=1):
+        module = importlib.import_module(f"apps.{mdl_name}")
+        cls = getattr(module, cls_name)
+
+        apps.append(cls())
+
+    return apps
+
+--- .\services\sql_tokenizer.py ---
+import re
+
+class SQLTokenizer:
+    # Single regex pattern matching SQL token groups
+    _REGEX = re.compile(
+        r"(?P<COMMENT>--[^\n]*|\/\*[\s\S]*?\*\/)|"
+        r"(?P<STRING>'[^']*'|\"[^\"]*\")|"
+        r"(?P<KEYWORD>\b(?:SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|CROSS|FULL|ON|INSERT|INTO|UPDATE|SET|DELETE|CREATE|TABLE|ALTER|DROP|TRUNCATE|REPLACE|GROUP|BY|ORDER|HAVING|UNION|ALL|INTERSECT|EXCEPT)\b)|"
+        r"(?P<PAGINATION>\b(?:TOP|LIMIT|OFFSET|FETCH|FIRST|ROWS|ONLY)\b)|"
+        r"(?P<CONTROL_FLOW>\b(?:CASE|WHEN|THEN|ELSE|END|IIF|CHOOSE|IF|WHILE)\b)|"
+        r"(?P<FUNCTION>\b(?:CAST|CONVERT|COALESCE|NULLIF|ISNULL|NVL|CONCAT|SUBSTRING|COUNT|SUM|AVG|MIN|MAX|GETDATE|NOW|ROW_NUMBER|OVER|PARTITION)\b)|"
+        r"(?P<LOGICAL>\b(?:AND|OR|NOT|NULL|AS|IN|BETWEEN|LIKE|ILIKE|EXISTS|IS|TRUE|FALSE|ANY|ALL|SOME)\b)|"
+        r"(?P<NUMBER>\b\d+(?:\.\d+)?\b)|"
+        r"(?P<OPERATOR><=|>=|!=|<>|=|<|>|\+|\-|\*|\/)",
+        re.IGNORECASE
+    )
+
+    @classmethod
+    def get_line_tokens(cls, line_text: str):
+        
+        for match in cls._REGEX.finditer(line_text):
+            token_type = match.lastgroup
+            yield token_type, match.start(), match.end()
+
+--- .\views\addsheet_view.py ---
+import ttkbootstrap as ttk
+import tkinter as tk
+from ttkbootstrap.constants import *
+
+
+class AddSheetView:
+
+    def __init__(self):
+        pass
+    
+    def load_sheet_items(self, frame):
+
+        main_frame = ttk.Frame(frame)
+        main_frame.pack(side=LEFT, fill=BOTH, expand=True)
+        main_frame.widget_id = "view"
+
+
+        # File name
+        name_frame = ttk.Labelframe(main_frame, text=" File Name ", padding=15)
+        name_frame.pack(fill=X, pady=(0, 20))
+        self.filename_var = tk.StringVar(value="New Sheet")
+
+        ttk.Entry(
+            name_frame,
+            text="Enter a file name...",
+            textvariable=self.filename_var,
+        ).pack(side=LEFT, fill=X, expand=YES, padx=(0, 10))
+
+
+        # Export Options
+        options_frame = ttk.Labelframe(main_frame, text=" Add Options ", padding=15)
+        options_frame.pack(fill=X, pady=(0, 15))
+
+        self.overwrite = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            options_frame,
+            text="Overwrite",
+            variable=self.overwrite,
+            bootstyle="primary-round-toggle"
+        ).pack(anchor=W, pady=3)
+
+
+    def get_file_meta(self):
+
+        add_values = {}
+
+        add_values['file_name'] = self.filename_var.get()
+        add_values['overwrite'] = self.overwrite.get()
+
+        return add_values
+
+--- .\views\dashboard_view.py ---
+import ttkbootstrap as ttk
+import tkinter as tk
+from ttkbootstrap.constants import *
+
+
+class DashboardView:
+
+    def __init__(self):
+        self.dashboard_frame = None
+        self.sheet_buttons = []
+        self.act_buttons = []
+        self.updatables = {}
+        self.selected_btn = None
+        self.work_frame = None
+        self.table_view = None
+
+
+    def create_dashboard_frame(self, content_frame):
+        self.dashboard_frame = ttk.Labelframe(
+            content_frame,
+            text=" WORK SPACE ",
+            padding=20,
+            bootstyle=PRIMARY
+        )
+
+        self.dashboard_frame.pack(
+            fill=BOTH,
+            expand=True,
+            padx=10,
+            pady=10
+        )
+
+        
+    def create_workspace_header(self, sheet_count, row_count, column_count, file_size):
+
+        # FILE INFO HEADER
+
+        ttk.Label(self.dashboard_frame, text="File Overview",font=("Segoe UI", 18, "bold")).pack(anchor=W, pady=(0, 15))
+
+        # STATS CARDS
+
+        cards = ttk.Frame(self.dashboard_frame)
+        cards.pack(fill=X)
+
+        stats = [
+            ("Sheets", sheet_count),
+            ("Rows", row_count),
+            ("Columns", column_count),
+            ("File Size", f"{file_size} MB")
+        ]
+
+        for title, value in stats:
+
+            card = ttk.Labelframe(cards,text=f" {title} ",padding=20)
+
+            card.pack(side=LEFT,fill=X,expand=True,padx=5)
+
+            kpi_lables = ttk.Label(card,text=value,font=("Segoe UI", 18, "bold"))
+            kpi_lables.pack(pady=(5, 0))
+            if title == "Rows" or title == "Columns":
+                self.updatables[title] = kpi_lables
+
+
+
+    def create_workspace_main(self, _type, data, display_table, act_names, scrll):
+        
+        self.workspace = ttk.Frame(self.dashboard_frame)
+        self.workspace.pack(fill=BOTH,expand=True,pady=(20, 0))
+
+        self.create_sheets_panel(parent=self.workspace, type_flag=_type, data=data)
+        self.work_panel(parent=self.workspace, data=display_table, )
+        self.create_actions_panel(parent=self.workspace, action_names=act_names)
+
+        return self.workspace
+
+
+    def create_sheets_panel(self, parent, type_flag=None, data=None):
+
+        frame = ttk.Labelframe(parent, text=" SHEETS ", width=200)
+        frame.pack(side=LEFT, padx=10, fill=Y)
+        frame.pack_propagate(False)
+
+        self.sheets_canvas = tk.Canvas(frame, highlightthickness=0, bd=0, relief="flat", bg=ttk.Style().colors.bg)
+        scrollbar = ttk.Scrollbar(frame, orient=VERTICAL, command=self.sheets_canvas.yview, bootstyle="round")
+        self.sheets_canvas.configure(yscrollcommand=scrollbar.set)
+        self.button_frame = ttk.Frame(self.sheets_canvas, borderwidth=0)
+        window_id = self.sheets_canvas.create_window((0, 0), window=self.button_frame, anchor="nw")
+
+        self.button_frame.bind(
+            "<Configure>",
+            lambda e: self.sheets_canvas.configure(scrollregion=self.sheets_canvas.bbox("all"))
+        )
+
+        self.sheets_canvas.bind(
+            "<Configure>",
+            lambda e: self.sheets_canvas.itemconfigure(window_id, width=e.width)
+        )
+
+        # Pack layout elements
+        scrollbar.pack(side=RIGHT, fill=Y)
+        self.sheets_canvas.pack(side=LEFT, fill=BOTH, expand=True)
+
+        # Mouse Wheel Scroll Logic
+        def _on_mousewheel(event):
+            if event.delta:
+                self.sheets_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+            elif event.num == 4:
+                self.sheets_canvas.yview_scroll(-1, "units")
+            elif event.num == 5:
+                self.sheets_canvas.yview_scroll(1, "units")
+
+        def _bind_to_mousewheel(event):
+            self.sheets_canvas.bind_all("<MouseWheel>", _on_mousewheel) # Windows
+            self.sheets_canvas.bind_all("<Button-4>", _on_mousewheel) # Linux Up
+            self.sheets_canvas.bind_all("<Button-5>", _on_mousewheel) # Linux Down
+
+        def _unbind_from_mousewheel(event):
+            self.sheets_canvas.unbind_all("<MouseWheel>")
+            self.sheets_canvas.unbind_all("<Button-4>")
+            self.sheets_canvas.unbind_all("<Button-5>")
+
+        # Base background bindings
+        self.sheets_canvas.bind("<Enter>", _bind_to_mousewheel)
+        self.sheets_canvas.bind("<Leave>", _unbind_from_mousewheel)
+        self.button_frame.bind("<Enter>", _bind_to_mousewheel)
+        self.button_frame.bind("<Leave>", _unbind_from_mousewheel)
+
+        self.sheet_buttons.clear()
+
+        for key, value in data.items():
+            btn = ttk.Button(self.button_frame, text=key, bootstyle=(OUTLINE, PRIMARY), padding=(10, 12))
+            btn.pack(fill=X, padx=10, pady=4)
+            
+            # Bind the enter/leave scroll events directly to the button
+            btn.bind("<Enter>", _bind_to_mousewheel)
+            btn.bind("<Leave>", _unbind_from_mousewheel)
+            
+            self.sheet_buttons.append(btn)
+
+
+        if self.sheet_buttons:
+            self.sheet_buttons[0].configure(bootstyle=PRIMARY)
+
+
+
+    def scroll_sheets_view(self, value):
+        self.sheets_canvas.update_idletasks()
+        self.sheets_canvas.yview_moveto(value)
+
+
+    def add_new_sheet(self, text):
+
+        new_btn = ttk.Button(self.button_frame,text=text,bootstyle=(OUTLINE, PRIMARY),padding=(10, 12))
+        new_btn.pack(fill=X,padx=10,pady=4)
+        self.sheet_buttons.append(new_btn)
+
+
+
+    # DATA PREVIEW PANEL
+
+    def work_panel(self, parent, data):
+
+        if self.work_frame:
+            self.work_frame.destroy()
+
+        self.work_frame = ttk.Labelframe(parent, text=" DATA PREVIEW ", padding=10)
+        self.work_frame.pack(side=LEFT,fill=BOTH,expand=True)
+        self.work_frame.pack_propagate(False)
+
+        # Toolbar
+        toolbar = ttk.Frame(self.work_frame)
+        toolbar.pack(fill=X,pady=(0, 10))
+
+        ttk.Entry(toolbar).pack(side=LEFT,fill=X,expand=True,padx=(0, 5))
+        ttk.Button(toolbar,text="Refresh",bootstyle=PRIMARY).pack(side=LEFT)
+
+        # Table Container
+        view_frame = ttk.Frame(self.work_frame)
+        view_frame.pack(fill=BOTH,expand=True)
+
+        self.table_view.preview_process(view_frame, data)
+
+
+    # ACTIONS PANEL
+
+    def create_actions_panel(self, parent, action_names):
+
+        frame = ttk.Labelframe(parent, text=" ACTIONS ", width=200)
+        frame.pack(side=RIGHT, padx=10, fill=Y)
+        frame.pack_propagate(False)
+
+        canvas = tk.Canvas(frame, highlightthickness=0, bd=0, relief="flat", bg=ttk.Style().colors.bg)
+        scrollbar = ttk.Scrollbar(frame, orient=VERTICAL, command=canvas.yview, bootstyle="round")
+        canvas.configure(yscrollcommand=scrollbar.set)
+        button_frame = ttk.Frame(canvas, borderwidth=0)
+        window_id = canvas.create_window((0, 0), window=button_frame, anchor="nw")
+
+        button_frame.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
+        )
+
+        canvas.bind(
+            "<Configure>",
+            lambda e: canvas.itemconfigure(window_id, width=e.width)
+        )
+
+        # Pack layout elements
+        scrollbar.pack(side=RIGHT, fill=Y)
+        canvas.pack(side=LEFT, fill=BOTH, expand=True)
+
+        # Mouse Wheel Scroll Logic
+        def _on_mousewheel(event):
+            if event.delta:
+                canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+            elif event.num == 4:
+                canvas.yview_scroll(-1, "units")
+            elif event.num == 5:
+                canvas.yview_scroll(1, "units")
+
+        def _bind_to_mousewheel(event):
+            canvas.bind_all("<MouseWheel>", _on_mousewheel)  # Windows
+            canvas.bind_all("<Button-4>", _on_mousewheel)    # Linux scroll up
+            canvas.bind_all("<Button-5>", _on_mousewheel)    # Linux scroll down
+
+        def _unbind_from_mousewheel(event):
+            canvas.unbind_all("<MouseWheel>")
+            canvas.unbind_all("<Button-4>")
+            canvas.unbind_all("<Button-5>")
+
+        # Bind base container surfaces
+        canvas.bind("<Enter>", _bind_to_mousewheel)
+        canvas.bind("<Leave>", _unbind_from_mousewheel)
+        button_frame.bind("<Enter>", _bind_to_mousewheel)
+        button_frame.bind("<Leave>", _unbind_from_mousewheel)
+
+        # Action Buttons
+        for act_name in action_names:
+            btn = ttk.Button(
+                button_frame,
+                text=act_name,
+                bootstyle=(OUTLINE, PRIMARY),
+                padding=(10, 12)
+            )
+
+            self.act_buttons.append(btn)
+            btn.pack(fill=X, padx=10, pady=4)
+
+            # pass scroll control back to canvas when hovering over this specific button
+            btn.bind("<Enter>", _bind_to_mousewheel)
+            btn.bind("<Leave>", _unbind_from_mousewheel)
+
+
+
+--- .\views\export_view.py ---
+import ttkbootstrap as ttk
+import tkinter as tk
+from ttkbootstrap.constants import *
+
+
+class ExportView:
+
+    def __init__(self):
+        pass
+    
+    def load_export_items(self, frame, path):
+
+        export_frame = ttk.Frame(frame)
+        export_frame.pack(side=LEFT, fill=BOTH, expand=True)
+        export_frame.widget_id = "view"
+
+        # Setup Canvas and Scrollbar Container
+        canvas = tk.Canvas(export_frame, highlightthickness=0, bg=ttk.Style().colors.bg)
+        scrollbar = ttk.Scrollbar(export_frame, orient="vertical", bootstyle=ROUND, command=canvas.yview)
+        
+        canvas.configure(yscrollcommand=scrollbar.set)
+        
+        scrollbar.pack(side=RIGHT, fill=Y)
+        canvas.pack(side=LEFT, fill=BOTH, expand=True)
+
+        # Create Scrollable Interior Frame
+        scrollable_frame = ttk.Frame(canvas, padding=10)
+        window_id = canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
+
+        # Resizing triggers
+        def _on_frame_configure(event):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+
+        def _on_canvas_configure(event):
+            canvas.itemconfig(window_id, width=event.width)
+
+        scrollable_frame.bind("<Configure>", _on_frame_configure)
+        canvas.bind("<Configure>", _on_canvas_configure)
+
+        # File name
+        name_frame = ttk.Labelframe(scrollable_frame, text=" File Name ", padding=15)
+        name_frame.pack(fill=X, pady=(0, 20))
+        self.filename_var = tk.StringVar(value="New File")
+
+        ttk.Entry(
+            name_frame,
+            text="Enter a file name...",
+            textvariable=self.filename_var,
+        ).pack(side=LEFT, fill=X, expand=YES, padx=(0, 10))
+
+        # File Format Selection (packed into scrollable_frame)
+        format_frame = ttk.Labelframe(scrollable_frame, text=" File Format ", padding=15)
+        format_frame.pack(fill=X, pady=(0, 15))
+
+        self.export_format = tk.StringVar(value="xlsx")
+
+        formats = [
+            ("Excel Workbook (.xlsx)", "xlsx"),
+            ("CSV (Comma Delimited) (.csv)", "csv"),
+            ("Text(.txt)", "txt"),
+            ("JSON (.json)", "json")
+        ]
+
+
+        for text, val in formats:
+            ttk.Radiobutton(
+                format_frame,
+                text=text,
+                value=val,
+                variable=self.export_format,
+                bootstyle="primary"
+            ).pack(anchor=W, pady=3)
+
+
+
+        # Export Options
+        options_frame = ttk.Labelframe(scrollable_frame, text=" Export Options ", padding=15)
+        options_frame.pack(fill=X, pady=(0, 15))
+
+        self.include_header = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            options_frame,
+            text="Include Column Headers",
+            variable=self.include_header,
+            bootstyle="primary-round-toggle"
+        ).pack(anchor=W, pady=3)
+
+        self.index_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            options_frame,
+            text="Include Row Index",
+            variable=self.index_var,
+            bootstyle="primary-round-toggle"
+        ).pack(anchor=W, pady=3)
+
+
+
+        # Destination Selection
+        dest_frame = ttk.Labelframe(scrollable_frame, text=" Export Destination ", padding=15)
+        dest_frame.pack(fill=X, pady=(0, 20))
+
+        self.filepath_var = tk.StringVar(value=path)
+        
+        entry_container = ttk.Frame(dest_frame)
+        entry_container.pack(fill=X)
+
+        ttk.Entry(
+            entry_container,
+            textvariable=self.filepath_var,
+        ).pack(side=LEFT, fill=X, expand=YES, padx=(0, 10))
+
+        ttk.Button(
+            entry_container,
+            text="Browse...",
+            bootstyle="secondary-outline",
+            command=self.browse_destination
+        ).pack(side=RIGHT)
+
+
+    def get_export_values(self):
+
+        export_values = {}
+
+        export_values['file_name'] = self.filename_var.get()
+        export_values['format'] = self.export_format.get()
+        export_values['include_header'] = self.include_header.get()
+        export_values['include_index'] = self.index_var.get()
+        export_values['folder_path'] = self.filepath_var.get()
+
+        return export_values
+
+
+    def browse_destination(self):
+        from tkinter import filedialog
+    
+        path = filedialog.askdirectory()
+
+        if path:
+
+            self.filepath_var.set(path)
+
+
+--- .\views\global_view.py ---
+import ttkbootstrap as ttk
+from ttkbootstrap.constants import *
+
+
+class GlobalView:
+    def __init__(self, app):
+        self.app = app
+
+        self.create_header()
+
+        self.content_frame = ttk.Frame(self.app)
+        self.content_frame.pack(fill=BOTH, expand=True, padx=40, pady=10)
+
+
+    def create_header(self):
+        self.header = ttk.Frame(self.app, padding=(30, 20))
+        self.header.pack(fill=X)
+
+        ttk.Label(self.header,text="Easy Prep",font=("Segoe UI", 28, "bold")).pack(side=LEFT)
+
+        ttk.Button(self.header,text="Settings",bootstyle=(OUTLINE, SECONDARY), width=10).pack(side=RIGHT)
+        
+
+        return self.header
+
+    def add_global_buttons(self):
+        ttk.Button(self.header,text="Print",bootstyle=(OUTLINE, SECONDARY), width=10).pack(side=RIGHT, padx=5)
+        ttk.Button(self.header,text="Export",bootstyle=(OUTLINE, SECONDARY), width=10).pack(side=RIGHT)
+        ttk.Button(self.header,text="Home",bootstyle=(OUTLINE, SECONDARY), width=10).pack(side=RIGHT, padx=5)
+
+    def clear_content(self):
+        for widget in self.content_frame.winfo_children():
+            if hasattr(widget, "widget_id"):
+                if widget.widget_id == "non_delete":
+                    continue
+            widget.destroy()
+
+
+    
+
+--- .\views\home_view.py ---
+import ttkbootstrap as ttk
+from ttkbootstrap.constants import *
+
+class HomeView:
+    def __init__(self, app):
+        self.app = app
+        self.btn_open_file = None
+        self.btn_open_folder = None
+
+    def build(self, frame):
+        self.create_statusbar(frame)
+        self.create_hero(frame)
+        self.create_drop_zone(frame)
+        self.create_bottom_section(frame)
+        
+
+
+    def create_hero(self, parent):
+        hero = ttk.Frame(parent)
+        hero.pack(fill=X, pady=(10, 20))
+
+        ttk.Label(
+            hero,
+            text="Your Workplace Name",
+            font=("Segoe UI", 20, "bold")
+        ).pack()
+
+        ttk.Label(
+            hero,
+            text="Import CSV, Excel, or text files to begin.",
+            font=("Segoe UI", 11),
+            bootstyle=SECONDARY
+        ).pack(pady=(5, 10))
+
+        return hero
+
+    # =========================
+    # DROP ZONE
+    # =========================
+
+    def create_drop_zone(self, parent):
+
+        drop_frame = ttk.Labelframe(
+            parent,
+            text=" FILE IMPORT ",
+            padding=40,
+            bootstyle=PRIMARY
+        )
+
+        drop_frame.pack(fill=X)
+
+        ttk.Label(
+            drop_frame,
+            text="📄",
+            font=("Segoe UI Emoji", 40)
+        ).pack()
+
+        ttk.Label(
+            drop_frame,
+            text="Drop files here",
+            font=("Segoe UI", 18, "bold")
+        ).pack(pady=(10, 5))
+
+        ttk.Label(
+            drop_frame,
+            text="CSV • XLSX • TXT",
+            bootstyle=SECONDARY
+        ).pack()
+
+        buttons = ttk.Frame(drop_frame)
+        buttons.pack(pady=25)
+
+        self.btn_open_file = ttk.Button(
+            buttons,
+            text="Open File",
+            bootstyle=PRIMARY,
+            width=18
+        )
+        
+        self.btn_open_file.pack(side=LEFT, padx=5)
+
+        self.btn_open_folder = ttk.Button(
+            buttons,
+            text="Open Folder",
+            bootstyle=(OUTLINE, PRIMARY),
+            width=18
+        )
+        self.btn_open_folder.pack(side=LEFT, padx=5)
+
+        
+
+        return drop_frame
+
+
+    # BOTTOM CONTAINER
+
+    def create_bottom_section(self, parent):
+        bottom = ttk.Frame(parent)
+        bottom.pack(fill=BOTH, expand=True, pady=30)
+
+        self.create_recent_files(bottom)
+        self.create_quick_actions(bottom)
+
+        return bottom
+
+
+    # RECENT FILES
+
+    def create_recent_files(self, parent):
+        recent = ttk.Labelframe(
+            parent,
+            text=" Recent Files ",
+            padding=15
+        )
+
+        recent.pack(
+            side=LEFT,
+            fill=BOTH,
+            expand=True,
+            padx=(0, 10)
+        )
+
+        files = [
+            ("inventory.xlsx", "Today"),
+            ("parts_master.csv", "Yesterday"),
+            ("pricing_update.xlsx", "2 days ago")
+        ]
+
+        for file, date in files:
+            row = ttk.Frame(recent)
+            row.pack(fill=X, pady=5)
+
+            ttk.Label(
+                row,
+                text=f"📄 {file}"
+            ).pack(side=LEFT)
+
+            ttk.Label(
+                row,
+                text=date,
+                bootstyle=SECONDARY
+            ).pack(side=RIGHT)
+
+        return recent
+
+
+    # QUICK ACTIONS
+
+    def create_quick_actions(self, parent):
+        actions = ttk.Labelframe(
+            parent,
+            text=" Quick Actions ",
+            padding=15
+        )
+
+        actions.pack(
+            side=RIGHT,
+            fill=BOTH,
+            expand=True
+        )
+
+        card_container = ttk.Frame(actions)
+        card_container.pack(fill=BOTH, expand=True)
+
+        cards = [
+            ("🧹 Clean Data", "Remove blanks and spaces"),
+            ("🔀 Split Columns", "Delimiter-based splitting"),
+            ("🔤 Format Text", "Upper, lower, title case")
+        ]
+
+        for title, desc in cards:
+            card = ttk.Frame(
+                card_container,
+                padding=12
+            )
+
+            card.pack(fill=X, pady=6)
+
+            ttk.Label(
+                card,
+                text=title,
+                font=("Segoe UI", 11, "bold")
+            ).pack(anchor=W)
+
+            ttk.Label(
+                card,
+                text=desc,
+                bootstyle=SECONDARY
+            ).pack(anchor=W)
+
+        return actions
+
+    # STATUS BAR
+
+    def create_statusbar(self, frame):
+        self.status = ttk.Frame(frame, padding=10)
+        self.status.pack(side=BOTTOM, fill=X)
+        self.status.widget_id = "non_delete"
+
+        self.status_label = ttk.Label(
+            self.status,
+            text=""
+        )
+        self.status_label.pack(side=LEFT)
+
+        self.progress = ttk.Progressbar(
+            self.status,
+            bootstyle="primary",
+            mode="indeterminate"
+        )
+
+    def update_status(self, _text=None, animate=False):
+
+        if _text:
+            self.status_label.configure(text=_text)
+
+        if animate:
+            self.progress.pack(side=RIGHT)
+            self.progress.start(2)
+        else:
+            self.progress.pack_forget()
+            self.progress.stop()
+            self.progress.configure(value=0)
+
+--- .\views\process_view.py ---
+import ttkbootstrap as ttk
+import tkinter as tk
+from ttkbootstrap.constants import *
+from views.sql_editor_view import SQLEditor
+
+
+class ProcessView:
+
+    def __init__(self):
+
+        self.current_columns = None
+        self.input_schema = None
+        self.next_state = 1
+        self.max_state = 0
+        self.form_card = None
+        self.field_var = {}
+        self.check_btn_var = {}
+        self.toolbar = None
+        self.sheet_name = None
+
+    def process_panel(self, frame, title, fields, scrl, cls, funcs, sheet_name):
+
+
+        if frame:
+            for child in frame.winfo_children():
+                child.destroy()
+
+        frame.configure(text=title)
+
+        self.current_columns = cls
+        self.input_schema = fields
+        self.sheet_name = sheet_name
+
+        # Toolbar
+        self.toolbar = ttk.Frame(frame)
+        self.toolbar.pack(fill=X, pady=(0, 10))
+
+        ttk.Button(self.toolbar,text="View Data",width=10,bootstyle=SECONDARY,command=funcs["view"]).pack(side=LEFT, padx=5)
+        ttk.Button(self.toolbar,text="Preview",width=10,bootstyle=SECONDARY,command=funcs["preview"]).pack(side=LEFT)
+        ttk.Button(self.toolbar,text="Clear",width=10,bootstyle=SECONDARY,command=funcs["clear"]).pack(side=LEFT, padx=5)
+        ttk.Button(self.toolbar,text="Add Sheet",width=10,bootstyle=SECONDARY,command=funcs["addsheet"]).pack(side=LEFT)
+        ttk.Button(self.toolbar,text="Export",width=10,bootstyle=SECONDARY,command=funcs["export"]).pack(side=LEFT, padx=5)
+
+        # Scrollable Area
+        form_frame = scrl(frame)
+        form_frame.pack(fill=BOTH, expand=True)
+
+        # Optional "card" container
+        self.form_card = ttk.Labelframe(form_frame.content,text="Input Details",bootstyle="info",padding=15)
+        self.form_card.pack(fill=BOTH, padx=10, pady=10)
+
+        frame.update_idletasks()
+
+
+
+        var = self.render_fields()
+
+        return var
+
+
+
+
+    def render_fields(self, wipe=None, parent=None, _child=None):
+
+        # Dynamic Fields
+        for field in self.input_schema:
+
+            field_state = field.get("state")
+
+            if field_state:
+                if field_state > self.max_state:
+                    self.max_state = field_state
+
+            if wipe:
+                for widget in self.form_card.winfo_children():
+                    if hasattr(widget, "field_id"):
+                        if widget.field_id == _child.get("id") or field.get("parent_id") == _child.get("id"):
+                            widget.destroy()
+                        
+
+            elif int(field.get("state", 1)) == self.next_state and not wipe:
+
+                widget = None
+
+                outer_frame_name = field.get("outer_frame_name")
+                field_name = field.get("field_name")
+                frame_name = field.get("frame_name")
+                field_id = field.get("id")
+                field_type = field.get("type")
+                parent_id = field.get("parent_id")
+                default_text = field.get("default_text")
+                if default_text:
+                    default_text = default_text.format(table=self.sheet_name)
+
+
+                if not parent_id:
+
+                    row = ttk.Frame(self.form_card)
+                    row.pack(fill=X, pady=6)
+
+                    if outer_frame_name:
+                        self.form_card.configure(text=f" {outer_frame_name} ")
+
+                    if field_name:
+                        ttk.Label(row,text=field_name,width=20).pack(side=LEFT, padx=(0, 10))
+
+                    if field_type == "entry":
+                        widget, var = self.load_entry_field(row=row)
+
+                    elif field_type == "combo":
+                        widget, var = self.load_combo_field(row=row,value=field["content"])
+
+                    elif field_type == "check":
+                        widget, var = self.load_check_field(row=row)
+                        for child in widget.winfo_children():
+                            if isinstance(child, ttk.Checkbutton):
+                                child.configure(command=lambda w=widget, v=var, f=field: self.check_btn_update(wid=w, var=v, fld=f))
+                            else:
+                                child.configure(text=field["notify_false"])
+
+                    elif field_type == "multi-select":
+                        widget, var = self.load_multi_selection_field(row=row, _field=field, _frame_name=frame_name or field_name)
+
+                    elif field_type == "entry_box":
+                        widget, var = self.load_box_field(row=row, _frame_name=frame_name, default_txt=default_text)
+
+                    else:
+                            continue
+                    
+
+                else:
+                    if parent:
+                        if field.get("parent_id") == parent.get("id"):
+
+                            row = ttk.Frame(self.form_card)
+                            row.field_id = _child["id"]
+                            row.pack(fill=X, pady=6)
+
+                            if outer_frame_name:
+                                self.form_card.configure(text=f" {outer_frame_name} ")
+
+                            if field_name:
+                                ttk.Label(row,text=field_name,width=20).pack(side=LEFT, padx=(0, 10))
+                            
+                            if field_type == "entry":
+                                widget, var = self.load_entry_field(row=row)
+        
+                            elif field_type == "combo":
+                                widget, var = self.load_combo_field(row=row,value=field["content"])
+        
+                            elif field_type == "check":
+                                widget, var = self.load_check_field(row=row)
+                                for child in widget.winfo_children():
+                                    if isinstance(child, ttk.Checkbutton):
+                                        child.configure(command=lambda w=widget, v=var, f=field: self.check_btn_update(wid=w, var=v, fld=f))
+                                    else:
+                                        child.configure(text=field["notify_false"])
+        
+                            elif field_type == "multi-select":
+                                widget, var = self.load_multi_selection_field(row=row, _field=field, _frame_name=frame_name or field_name)
+
+                            elif field_type == "entry_box":
+                                widget, var = self.load_box_field(row=row, _frame_name=frame_name, default_txt=default_text)
+                                
+                            else:
+                                    continue
+
+
+                    else:
+                        print("No parent")
+
+                if widget:
+                    widget.pack(side=LEFT,fill=X,expand=True)
+                    self.field_var[field_id] = var
+
+        return self.field_var
+
+
+
+    def check_btn_update(self, wid, var, fld):
+        cld = None
+        for f in self.input_schema:
+            if f.get("parent_id") == fld.get("id"):
+                cld = f
+        if self.next_state < self.max_state:
+            self.next_state = fld.get("state") + 1
+        for field in self.input_schema:
+            if field.get("state") == self.next_state:
+                if var.get() != field.get("depend_value"):
+                    self.next_state -= 1
+                    for child in wid.winfo_children():
+                        if isinstance(child, ttk.Label):
+                            child.configure(text=fld["notify_false"])
+                    self.render_fields(wipe=True, _child=cld)
+
+                else:
+                    for child in wid.winfo_children():
+                        if isinstance(child, ttk.Label):
+                            child.configure(text=fld["notify_true"])
+
+                    self.render_fields(parent=fld, _child=cld)
+                    
+                break
+
+                
+
+
+    def load_entry_field(self, row):
+        var = tk.StringVar()
+        widget = ttk.Entry(row,textvariable=var)
+
+        return widget, var
+
+    def load_combo_field(self, row, value):
+        var = tk.StringVar()
+        widget = ttk.Combobox(row,textvariable=var,values=value,state="readonly")
+
+        return widget, var
+
+    def load_check_field(self, row):
+
+        widget = ttk.Frame(row)
+
+        var = tk.BooleanVar()
+        ttk.Checkbutton(widget, variable=var, bootstyle="round-toggle").pack(side=LEFT,fill=X,expand=True)
+        ttk.Label(widget).pack(side=LEFT,fill=X,expand=True)
+
+        return widget, var
+
+
+    def load_multi_selection_field(self, row, _field, _frame_name):
+        layout = _field.get("layout")
+        check_vars = {}
+
+        selection = (
+            self.current_columns
+            if _field.get("content") == "columns"
+            else _field.get("content")
+        )
+
+        # Outer container
+        widget = ttk.Labelframe(
+            row,
+            text=f" {_frame_name} ",
+            padding=10
+        )
+
+        if layout == "horizontal":
+            # Canvas is the visible viewport
+            canvas = tk.Canvas(
+                widget,
+                height=40,
+                highlightthickness=0,
+                bg=ttk.Style().colors.bg
+            )
+            canvas.pack(fill=X, expand=True)
+
+            # Keep a reference to the embedded window
+            content_frame = ttk.Frame(canvas)
+
+            window_id = canvas.create_window(
+                (0, 0),
+                window=content_frame,
+                anchor="nw"
+            )
+
+            # Horizontal scrollbar
+            scrollbar = ttk.Scrollbar(
+                widget,
+                orient="horizontal",
+                command=canvas.xview,
+                bootstyle="round"
+            )
+            scrollbar.pack(fill=X)
+
+            canvas.configure(xscrollcommand=scrollbar.set)
+
+            # Update scrollable area when content changes
+            def update_scroll_region(event=None):
+                canvas.configure(
+                    scrollregion=canvas.bbox(window_id)
+                )
+
+            content_frame.bind("<Configure>", update_scroll_region)
+
+            # Create checkboxes inside the embedded frame
+            for item in selection:
+                var = tk.BooleanVar(value=False)
+                check_vars[item] = var
+
+                ttk.Checkbutton(
+                    content_frame,
+                    text=item,
+                    variable=var,
+                    bootstyle="primary"
+                ).pack(side=LEFT, padx=5)
+
+            # Calculate the initial content width
+            content_frame.update_idletasks()
+            update_scroll_region()
+
+            # Optional Shift + mouse wheel scrolling
+            canvas.bind(
+                "<Shift-MouseWheel>",
+                lambda e: (
+                    canvas.xview_scroll(
+                        -1 if e.delta > 0 else 1,
+                        "units"
+                    ),
+                    "break"
+                )[1]
+            )
+
+            return widget, check_vars
+
+        # Vertical layout
+        for item in selection:
+            var = tk.BooleanVar(value=False)
+            check_vars[item] = var
+
+            ttk.Checkbutton(
+                widget,
+                text=item,
+                variable=var,
+                bootstyle="primary"
+            ).pack(anchor=W, pady=3)
+
+        return widget, check_vars
+
+
+    def load_box_field(self, row, _frame_name, default_txt=None):
+
+        widget = row
+        # Outer container
+        if _frame_name:
+            widget = ttk.Labelframe(
+                row,
+                text=f" {_frame_name} ",
+                padding=10
+            )
+
+        sql_editor = SQLEditor(
+                                master=widget,
+                                bootstyle="round-secondary",
+                                auto_hide=True,
+                                font=("Consolas", 10),
+                                relief="flat",
+                                borderwidth=0
+                            )
+
+        sql_editor.pack(side="left", fill="x", expand=True)
+
+        if default_txt:
+            sql_editor.insert("1.0", default_txt)
+
+        text = sql_editor.get("1.0", "end-1c")
+        
+        return widget, sql_editor
+
+    
+
+
+
+--- .\views\scroll_frame.py ---
+
+import ttkbootstrap as ttk
+from ttkbootstrap.constants import *
+
+
+class ScrollableFrame(ttk.Frame):
+
+    def __init__(self, parent, **kwargs):
+        super().__init__(parent, **kwargs)
+
+        self.canvas = ttk.Canvas(self, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(
+            self,
+            orient="vertical",
+            command=self.canvas.yview,
+            bootstyle=ROUND
+        )
+
+        self.content = ttk.Frame(self.canvas)
+
+        self.content.bind(
+            "<Configure>",
+            lambda e: self.canvas.configure(
+                scrollregion=self.canvas.bbox("all")
+            )
+        )
+
+        canvas_window = self.canvas.create_window(
+            (0, 0),
+            window=self.content,
+            anchor="nw"
+        )
+
+        self.canvas.bind(
+            "<Configure>",
+            lambda e: self.canvas.itemconfig(
+                canvas_window,
+                width=e.width
+            )
+        )
+
+        self.canvas.configure(yscrollcommand=scrollbar.set)
+
+        self.canvas.pack(side=LEFT, fill=BOTH, expand=True)
+        scrollbar.pack(side=RIGHT, fill=Y)
+
+        # --- Mouse Wheel Scrolling Setup ---
+        
+        def _on_mousewheel(event):
+            # Windows and MacOS use event.delta
+            if event.delta:
+                self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+            # Linux uses event.num (4 = scroll up, 5 = scroll down)
+            elif event.num == 4:
+                self.canvas.yview_scroll(-1, "units")
+            elif event.num == 5:
+                self.canvas.yview_scroll(1, "units")
+
+        # Bind events to the Canvas and Content frame when the mouse enters/leaves
+        def _bind_to_mousewheel(event):
+            self.canvas.bind_all("<MouseWheel>", _on_mousewheel)  # Windows / macOS
+            self.canvas.bind_all("<Button-4>", _on_mousewheel)    # Linux up
+            self.canvas.bind_all("<Button-5>", _on_mousewheel)    # Linux down
+
+        def _unbind_from_mousewheel(event):
+            self.canvas.unbind_all("<MouseWheel>")
+            self.canvas.unbind_all("<Button-4>")
+            self.canvas.unbind_all("<Button-5>")
+
+        # Trigger binding ONLY when the mouse is physically hovering over this widget
+        self.bind("<Enter>", _bind_to_mousewheel)
+        self.bind("<Leave>", _unbind_from_mousewheel)
+
+
+--- .\views\sql_editor_view.py ---
+from ttkbootstrap import ScrolledText
+from ttkbootstrap.constants import DEFAULT
+from services.sql_tokenizer import SQLTokenizer
+
+class SQLEditor(ScrolledText):
+
+    def __init__(self, master=None, *, padding=2, bootstyle=DEFAULT, auto_hide=False, vbar=True, hbar=False, **kwargs):
+        super().__init__(master, padding=padding, bootstyle=bootstyle, auto_hide=auto_hide, vbar=vbar, hbar=hbar, **kwargs)
+
+        # defined syntax tags
+        self.tags = ("KEYWORD", "PAGINATION", "CONTROL_FLOW", "FUNCTION", "LOGICAL", "STRING", "COMMENT", "NUMBER", "OPERATOR")
+
+        # Configure visual tag styles
+        self.text.tag_configure("KEYWORD", foreground="#569CD6", font=("Consolas", 10, "bold"))
+        self.text.tag_configure("PAGINATION", foreground="#4EC9B0", font=("Consolas", 10, "bold"))
+        self.text.tag_configure("CONTROL_FLOW", foreground="#C586C0", font=("Consolas", 10, "bold"))
+        self.text.tag_configure("FUNCTION", foreground="#DCDCAA", font=("Consolas", 10, "bold"))
+        self.text.tag_configure("LOGICAL", foreground="#9CDCFE", font=("Consolas", 10))
+        self.text.tag_configure("STRING", foreground="#CE9178", font=("Consolas", 10))
+        self.text.tag_configure("COMMENT", foreground="#6A9955", font=("Consolas", 10, "italic"))
+        self.text.tag_configure("NUMBER", foreground="#B5CEA8", font=("Consolas", 10))
+        self.text.tag_configure("OPERATOR", foreground="#D4D4D4", font=("Consolas", 10))
+
+
+    
+        # Bind the modified virtual event
+        self.text.bind("<<Modified>>", self.highlight)
+
+    def highlight(self, event=None):
+        if self.text.edit_modified():
+            # Clear previous highlighting tags across the entire document
+            for tag in self.tags:
+                self.text.tag_remove(tag, "1.0", "end")
+
+            # Get all text split by line ('end-1c' ignores trailing newline)
+            content = self.text.get("1.0", "end-1c").splitlines()
+
+            # Tokenize and apply tags line by line
+            for line_idx, line in enumerate(content, start=1):
+                if not line.strip():
+                    continue
+
+                for token_type, start_col, end_col in SQLTokenizer.get_line_tokens(line):
+                    if token_type in self.tags:
+                        start_index = f"{line_idx}.{start_col}"
+                        end_index = f"{line_idx}.{end_col}"
+                        self.text.tag_add(token_type, start_index, end_index)
+
+            # Reset flag to capture subsequent edits
+            self.text.edit_modified(False)
+
+--- .\views\table_view.py ---
+import ttkbootstrap as ttk
+import tkinter as tk
+from ttkbootstrap.constants import *
+
+
+class Preview:
+
+    def __init__(self):
+        pass
+
+
+    def preview_process(self, frame, df):
+
+
+        pre_view_df = df.head(100)
+
+    
+        # Table Container
+        view_frame = ttk.Frame(frame)
+        view_frame.pack(fill=BOTH,expand=True)
+        view_frame.widget_id = "view"
+
+        # Scrollbars
+        y_scroll = ttk.Scrollbar(view_frame, orient="vertical", bootstyle="round")
+        x_scroll = ttk.Scrollbar(view_frame, orient="horizontal", bootstyle="round")
+
+        self.view_tree = ttk.Treeview(
+            view_frame,
+            columns=list(pre_view_df.columns),
+            show="headings",
+            yscrollcommand=y_scroll.set,
+            xscrollcommand=x_scroll.set
+        )
+
+        y_scroll.config(command=self.view_tree.yview)
+        x_scroll.config(command=self.view_tree.xview)
+
+        # Column headers
+        for col in pre_view_df.columns:
+            self.view_tree.heading(col, text=col, anchor=W)
+            self.view_tree.column(col, width=120, anchor=W)
+        # Rows
+        for _, row in pre_view_df.iterrows():
+            self.view_tree.insert("", "end", values=list(row))
+
+        # Layout
+        y_scroll.pack(side=RIGHT, fill="y")
+        x_scroll.pack(side=BOTTOM, fill="x")
+        self.view_tree.pack(side=LEFT, fill=BOTH, expand=True)
+
+

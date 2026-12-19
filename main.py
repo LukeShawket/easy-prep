@@ -1,15 +1,14 @@
-import app as _app
-
-app = None
-
-def start_app():
-    global app
-    app = _app.App(reset_callback=reset_app)
+import sys
+from PyQt6.QtWidgets import QApplication
+from app import EasyPrepWindow
 
 
-def reset_app():
+def main():
+    qt_app = QApplication(sys.argv)
+    window = EasyPrepWindow()
+    window.show()
+    sys.exit(qt_app.exec())
 
-    start_app()
 
-start_app()
-
+if __name__ == "__main__":
+    main()

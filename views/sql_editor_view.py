@@ -1,50 +1,125 @@
-from ttkbootstrap import ScrolledText
-from ttkbootstrap.constants import DEFAULT
+from PyQt6.QtWidgets import (
+    QWidget,
+    QVBoxLayout,
+    QHBoxLayout,
+    QPlainTextEdit,
+    QPushButton,
+    QLabel,
+)
+from PyQt6.QtGui import (
+    QSyntaxHighlighter,
+    QTextCharFormat,
+    QColor,
+    QFont,
+    QKeySequence,
+    QShortcut,
+)
+from PyQt6.QtCore import pyqtSignal
+
 from services.sql_tokenizer import SQLTokenizer
 
-class SQLEditor(ScrolledText):
 
-    def __init__(self, master=None, *, padding=2, bootstyle=DEFAULT, auto_hide=False, vbar=True, hbar=False, **kwargs):
-        super().__init__(master, padding=padding, bootstyle=bootstyle, auto_hide=auto_hide, vbar=vbar, hbar=hbar, **kwargs)
+class _SQLHighlighter(QSyntaxHighlighter):
+    def __init__(self, document):
+        super().__init__(document)
+        self.formats = {
+            "KEYWORD": self._make_fmt("#569CD6", bold=True),
+            "PAGINATION": self._make_fmt("#4EC9B0", bold=True),
+            "CONTROL_FLOW": self._make_fmt("#C586C0", bold=True),
+            "FUNCTION": self._make_fmt("#DCDCAA", bold=True),
+            "LOGICAL": self._make_fmt("#9CDCFE"),
+            "STRING": self._make_fmt("#CE9178"),
+            "COMMENT": self._make_fmt("#6A9955", italic=True),
+            "NUMBER": self._make_fmt("#B5CEA8"),
+            "OPERATOR": self._make_fmt("#D4D4D4"),
+        }
 
-        # defined syntax tags
-        self.tags = ("KEYWORD", "PAGINATION", "CONTROL_FLOW", "FUNCTION", "LOGICAL", "STRING", "COMMENT", "NUMBER", "OPERATOR")
+    def _make_fmt(self, color: str, bold: bool = False, italic: bool = False) -> QTextCharFormat:
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor(color))
+        if bold:
+            fmt.setFontWeight(QFont.Weight.Bold)
+        if italic:
+            fmt.setFontItalic(True)
+        return fmt
 
-        # Configure visual tag styles
-        self.text.tag_configure("KEYWORD", foreground="#569CD6", font=("Consolas", 10, "bold"))
-        self.text.tag_configure("PAGINATION", foreground="#4EC9B0", font=("Consolas", 10, "bold"))
-        self.text.tag_configure("CONTROL_FLOW", foreground="#C586C0", font=("Consolas", 10, "bold"))
-        self.text.tag_configure("FUNCTION", foreground="#DCDCAA", font=("Consolas", 10, "bold"))
-        self.text.tag_configure("LOGICAL", foreground="#9CDCFE", font=("Consolas", 10))
-        self.text.tag_configure("STRING", foreground="#CE9178", font=("Consolas", 10))
-        self.text.tag_configure("COMMENT", foreground="#6A9955", font=("Consolas", 10, "italic"))
-        self.text.tag_configure("NUMBER", foreground="#B5CEA8", font=("Consolas", 10))
-        self.text.tag_configure("OPERATOR", foreground="#D4D4D4", font=("Consolas", 10))
+    def highlightBlock(self, text: str):
+        for token_type, start_col, end_col in SQLTokenizer.get_line_tokens(text):
+            fmt = self.formats.get(token_type)
+            if fmt:
+                self.setFormat(start_col, end_col - start_col, fmt)
 
 
-    
-        # Bind the modified virtual event
-        self.text.bind("<<Modified>>", self.highlight)
+class SQLEditor(QWidget):
+    run_requested = pyqtSignal(str)
 
-    def highlight(self, event=None):
-        if self.text.edit_modified():
-            # Clear previous highlighting tags across the entire document
-            for tag in self.tags:
-                self.text.tag_remove(tag, "1.0", "end")
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Easy Prep — SQL Editor")
+        self.resize(720, 280)
+        self._build_ui()
 
-            # Get all text split by line ('end-1c' ignores trailing newline)
-            content = self.text.get("1.0", "end-1c").splitlines()
+    def _build_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
-            # Tokenize and apply tags line by line
-            for line_idx, line in enumerate(content, start=1):
-                if not line.strip():
-                    continue
+        self.editor = QPlainTextEdit()
+        self.editor.setFont(QFont("Consolas", 11))
+        self.editor.setPlaceholderText('SELECT *\nFROM "table_name"\nLIMIT 100')
+        self.editor.setStyleSheet(
+            """
+            QPlainTextEdit {
+                background-color: #181825;
+                color: #e2e8f0;
+                border: 1px solid #313244;
+                border-radius: 6px;
+                padding: 8px;
+                selection-background-color: #3b82f6;
+            }
+            """
+        )
 
-                for token_type, start_col, end_col in SQLTokenizer.get_line_tokens(line):
-                    if token_type in self.tags:
-                        start_index = f"{line_idx}.{start_col}"
-                        end_index = f"{line_idx}.{end_col}"
-                        self.text.tag_add(token_type, start_index, end_index)
+        self.highlighter = _SQLHighlighter(self.editor.document())
 
-            # Reset flag to capture subsequent edits
-            self.text.edit_modified(False)
+        shortcut = QShortcut(QKeySequence("Ctrl+Return"), self.editor)
+        shortcut.activated.connect(self._emit_run)
+
+        layout.addWidget(self.editor, 1)
+
+    def set_sql(self, sql: str):
+        self.editor.setPlainText(sql)
+
+    def get_sql(self) -> str:
+        return self.editor.toPlainText().strip()
+
+    def _emit_run(self):
+        sql = self.get_sql()
+        if sql:
+            self.run_requested.emit(sql)
+
+    def get_selected_or_current_block(self) -> str:
+        cursor = self.editor.textCursor()
+        if cursor.hasSelection():
+            return cursor.selectedText().replace("\u2029", "\n").strip()
+
+        # No selection: grab the SQL statement delimited by ';' around the cursor
+        text = self.editor.toPlainText()
+        pos = cursor.position()
+        start = text.rfind(";", 0, pos) + 1
+        end = text.find(";", pos)
+        if end == -1:
+            end = len(text)
+        return text[start:end].strip()
+
+    def format_sql(self):
+        import re
+        sql = self.editor.toPlainText()
+        keywords = (
+            "select", "from", "where", "join", "left join", "right join",
+            "inner join", "outer join", "on", "group by", "order by",
+            "having", "limit", "offset", "union", "all", "as", "and", "or",
+        )
+        for kw in sorted(keywords, key=len, reverse=True):
+            sql = re.sub(rf"\b{kw}\b", kw.upper(), sql, flags=re.IGNORECASE)
+        self.editor.setPlainText(sql.strip())
