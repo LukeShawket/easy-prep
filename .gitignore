@@ -20,3 +20,4 @@ dist/
 .idea/
 __pycache__/
 *.py[cod]
+context_dump*.txt
