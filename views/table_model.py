@@ -4,6 +4,7 @@ from PyQt6.QtCore import QAbstractTableModel, Qt, QModelIndex, pyqtSignal
 
 class PandasTableModel(QAbstractTableModel):
     data_edited = pyqtSignal(int, int, object)  # row, col, new_value
+    column_renamed = pyqtSignal(str, str)      # old_name, new_name
 
     def __init__(self, df: pd.DataFrame | None = None, editable: bool = True):
         super().__init__()
@@ -83,3 +84,20 @@ class PandasTableModel(QAbstractTableModel):
         self._df.sort_values(by=col_name, ascending=ascending, inplace=True, kind="mergesort")
         self._df.reset_index(drop=True, inplace=True)
         self.layoutChanged.emit()
+
+    def rename_column(self, col_index: int, new_name: str) -> bool:
+        new_name = new_name.strip()
+        if not new_name or col_index < 0 or col_index >= len(self._df.columns):
+            return False
+
+        old_name = str(self._df.columns[col_index])
+        if new_name == old_name or new_name in self._df.columns:
+            return False
+
+        cols = list(self._df.columns)
+        cols[col_index] = new_name
+        self._df.columns = cols
+
+        self.headerDataChanged.emit(Qt.Orientation.Horizontal, col_index, col_index)
+        self.column_renamed.emit(old_name, new_name)
+        return True

@@ -88,7 +88,7 @@ class HomeView(QWidget):
         icon_label.setStyleSheet("font-size: 38px; background: transparent;")
         icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        dz_title = QLabel("Drop files here")
+        dz_title = QLabel("Drop files or a folder here")
         dz_title.setStyleSheet("font-size: 18px; font-weight: 600; background: transparent;")
         dz_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
 

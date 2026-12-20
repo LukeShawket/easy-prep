@@ -22,6 +22,7 @@ class CustomTitleBar(QWidget):
         # Primary / File actions (left side)
         self.btn_home = QPushButton("Home")
         self.btn_open = QPushButton("Open")
+        self.btn_import = QPushButton("Import")
         self.btn_recent = QPushButton("Recent")
 
         # Workspace tools (middle-left)
@@ -35,7 +36,7 @@ class CustomTitleBar(QWidget):
         self.btn_print = QPushButton("Print")
         self.btn_settings = QPushButton("Settings")
 
-        for btn in (self.btn_home, self.btn_open, self.btn_recent):
+        for btn in (self.btn_home, self.btn_open, self.btn_import, self.btn_recent):
             layout.addWidget(btn)
 
         layout.addWidget(self._divider())
@@ -73,6 +74,7 @@ class CustomTitleBar(QWidget):
         # Buttons that only make sense once a file/workspace is loaded
         self._workspace_buttons = (
             self.btn_home,
+            self.btn_import,
             self.btn_undo,
             self.btn_redo,
             self.btn_export,

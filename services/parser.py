@@ -4,93 +4,115 @@ import pandas as pd
 
 
 class Parser:
+    SUPPORTED_EXTS = {".csv", ".xlsx", ".xls", ".parquet", ".pq", ".json", ".txt"}
 
     def __init__(self):
-        self.data = {} 
-        self.file_name = ""
         self.flag = ""
         self.file_path = None
+        self.total_size_mb = 0.0
 
-    def parse_file(self, file_path):
-        self.file_path = file_path
-        if not self.file_path:
+    def scan_path(self, path: str) -> dict[str, dict]:
+        """Return metadata dict {sheet_key: meta} without loading full DataFrames."""
+        target = Path(path)
+        entries: dict[str, dict] = {}
+        total_bytes = 0
+
+        if target.is_dir():
+            self.flag = "folder"
+            files = sorted(
+                p for p in target.iterdir()
+                if p.is_file() and p.suffix.lower() in self.SUPPORTED_EXTS
+            )
+        elif target.is_file():
+            self.flag = target.suffix.lower().lstrip(".")
+            files = [target]
+        else:
             return {}
 
-        self.file_name = Path(self.file_path).stem
-        ext = Path(self.file_path).suffix.lower()
+        for file_path in files:
+            ext = file_path.suffix.lower()
+            total_bytes += os.path.getsize(file_path)
+            stem = file_path.stem
 
-        # 1. JSON Files
+            if ext in (".xlsx", ".xls"):
+                # Read sheet names only (fast, no row data parsed)
+                xl = pd.ExcelFile(file_path)
+                for sheet in xl.sheet_names:
+                    key = f"{stem}__{sheet}" if target.is_dir() and len(xl.sheet_names) > 1 else sheet
+                    entries[key] = {
+                        "path": str(file_path),
+                        "ext": ext,
+                        "sheet_name": sheet,
+                        "loaded": False,
+                        "is_preview": False,
+                        "df": None,
+                        "rows": None,
+                        "cols": None,
+                    }
+            else:
+                entries[stem] = {
+                    "path": str(file_path),
+                    "ext": ext,
+                    "sheet_name": None,
+                    "loaded": False,
+                    "is_preview": False,
+                    "df": None,
+                    "rows": None,
+                    "cols": None,
+                }
+
+        self.total_size_mb = round(total_bytes / (1024 * 1024), 2)
+        return entries
+
+    @staticmethod
+    def load_preview(meta: dict, nrows: int = 100) -> pd.DataFrame:
+        """Load only the first `nrows` rows for fast initial dashboard preview."""
+        path = meta["path"]
+        ext = meta["ext"]
+        sheet = meta["sheet_name"]
+
+        if ext == ".csv":
+            return pd.read_csv(path, nrows=nrows)
+        if ext in (".xlsx", ".xls"):
+            return pd.read_excel(path, sheet_name=sheet, nrows=nrows)
+        if ext in (".parquet", ".pq"):
+            return pd.read_parquet(path).head(nrows)
         if ext == ".json":
             try:
-                # First attempt: standard pandas JSON parser
-                df = pd.read_json(self.file_path)
+                return pd.read_json(path).head(nrows)
             except Exception:
-                try:
-                    # Fallback attempt: line-delimited JSON (JSONL)
-                    df = pd.read_json(self.file_path, lines=True)
-                except Exception as e:
-                    print(f"JSON Import Error: {e}")
-                    df = pd.DataFrame()
-
-            self.data = {self.file_name: df}
-            self.flag = "json"
-
-        # 2. Parquet Files
-        elif ext in [".parquet", ".pq"]:
+                return pd.read_json(path, lines=True).head(nrows)
+        if ext == ".txt":
             try:
-                df = pd.read_parquet(self.file_path)
-                self.data = {self.file_name: df}
-                self.flag = "parquet"
-            except Exception as e:
-                print(f"Parquet Import Error: {e}")
-                self.data = {}
-                self.flag = ""
-
-        # 3. CSV Files
-        elif ext == ".csv":
-            df = pd.read_csv(self.file_path)
-            self.data = {self.file_name: df}
-            self.flag = "csv"
-
-        # 4. Excel Files (.xlsx, .xls)
-        elif ext in [".xlsx", ".xls"]:
-            self.data = pd.read_excel(self.file_path, sheet_name=None)
-            self.flag = "sheets" if len(self.data) > 1 else "sheet"
-
-        # 5. Text Files (.txt)
-        elif ext == ".txt":
-            try:
-                df = pd.read_csv(file_path, sep=None, engine="python")
+                return pd.read_csv(path, sep=None, engine="python", nrows=nrows)
             except Exception:
-                try:
-                    with open(
-                        file_path, "r", encoding="utf-8", errors="ignore"
-                    ) as f:
-                        df = pd.DataFrame({"text": f.read().splitlines()})
-                except Exception as inner_error:
-                    df = pd.DataFrame()
-                    print(f"TXT Import Error: {inner_error}")
+                with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                    lines = [line.rstrip("\n") for _, line in zip(range(nrows), f)]
+                return pd.DataFrame({"text": lines})
+        return pd.DataFrame()
 
-            self.data = {self.file_name: df}
-            self.flag = "text"
+    @staticmethod
+    def load_full(meta: dict) -> pd.DataFrame:
+        """Load the full DataFrame when needed (SQL, plugins, export, etc.)."""
+        path = meta["path"]
+        ext = meta["ext"]
+        sheet = meta["sheet_name"]
 
-        else:
-            print(f"Unsupported file type: {ext}")
-            self.data = {}
-            self.flag = ""
-
-        return self.data
-
-    def get_first_table(self):
-        if not self.data:
-            return None, ""
-        first_sheet_name = next(iter(self.data))
-        first_table = self.data[first_sheet_name]
-        return first_table, first_sheet_name
-
-    def get_sheet_count(self):
-        return len(self.data)
-
-    def get_memory_usage(self):
-        file_size = os.path.getsize(self.file_path)
-        return round((file_size / 1024) / 1024, 2)
+        if ext == ".csv":
+            return pd.read_csv(path)
+        if ext in (".xlsx", ".xls"):
+            return pd.read_excel(path, sheet_name=sheet)
+        if ext in (".parquet", ".pq"):
+            return pd.read_parquet(path)
+        if ext == ".json":
+            try:
+                return pd.read_json(path)
+            except Exception:
+                return pd.read_json(path, lines=True)
+        if ext == ".txt":
+            try:
+                return pd.read_csv(path, sep=None, engine="python")
+            except Exception:
+                with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                    return pd.DataFrame({"text": f.read().splitlines()})
+        return pd.DataFrame()

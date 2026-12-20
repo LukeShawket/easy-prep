@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt
 
 from views.table_model import PandasTableModel
+from PyQt6.QtWidgets import QInputDialog
 
 
 class DataTableView(QWidget):
@@ -47,6 +48,11 @@ class DataTableView(QWidget):
         self.table.horizontalHeader().setDefaultSectionSize(140)
         self.table.verticalHeader().setDefaultSectionSize(28)
 
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setDefaultSectionSize(140)
+        header.sectionDoubleClicked.connect(self._on_header_double_clicked)
+
         layout.addWidget(self.table, 1)
 
     def load_dataframe(self, df: pd.DataFrame):
@@ -71,3 +77,21 @@ class DataTableView(QWidget):
 
     def _update_shape_label(self, df: pd.DataFrame):
         self.shape_label.setText(f"{len(df):,} rows × {len(df.columns)} cols")
+
+
+    def _on_header_double_clicked(self, col_index: int):
+        if not self.model.editable:
+            return
+        df = self.model.get_dataframe()
+        if col_index < 0 or col_index >= len(df.columns):
+            return
+
+        old_name = str(df.columns[col_index])
+        new_name, ok = QInputDialog.getText(
+            self,
+            "Rename Column",
+            "New column name:",
+            text=old_name,
+        )
+        if ok and new_name.strip():
+            self.model.rename_column(col_index, new_name)

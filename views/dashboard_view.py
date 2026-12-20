@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
     QStackedWidget,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
+import re
 
 from views.table_view import DataTableView
 from views.sql_editor_view import SQLEditor
@@ -180,8 +181,20 @@ class DashboardView(QWidget):
         self.center_stack.setCurrentWidget(self.table_view)
 
     def show_sql_editor(self, sheet_name: str | None = None):
-        if sheet_name and not self.sql_editor.get_sql():
-            self.sql_editor.set_sql(f'SELECT *\nFROM "{sheet_name}"\nLIMIT 100')
+        if sheet_name:
+            current_sql = self.sql_editor.get_sql()
+            if not current_sql:
+                self.sql_editor.set_sql(f'SELECT *\nFROM "{sheet_name}"\nLIMIT 100')
+            else:
+                # Replace the table name after FROM while keeping the rest of your query
+                updated_sql = re.sub(
+                    r'(\bFROM\s+)(?:"[^"]+"|\S+)',
+                    rf'\1"{sheet_name}"',
+                    current_sql,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                self.sql_editor.set_sql(updated_sql)
         self.center_stack.setCurrentWidget(self.sql_editor)
 
     def toggle_sql_editor(self, sheet_name: str | None = None):
