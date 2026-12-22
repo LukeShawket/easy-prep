@@ -89,16 +89,19 @@ The tools in [`apps/`](apps) are plugins too, so they make good examples to copy
 
 **Bring data in**
 - Open CSV, Excel, Parquet, JSON, text and DuckDB files, or drag and drop them
-- Pick exactly which files to load from a folder
+- Pick exactly which files and Excel sheets to load
 - Keep several databases open at once, each with its own SQL query
 
 **Explore and edit**
 - Filter millions of rows with a condition such as `price > 10 AND city = 'Paris'`
 - Sort columns, edit cells and rename columns, with undo and redo
+- Right-click to change a column's type, or to drop columns and rows
 - Browse tables, columns and types in the side panel
 
 **Query**
 - Full DuckDB SQL: joins, window functions, CTEs, pivots
+- Several scripts side by side in tabs, loaded from and saved to `.sql` files
+- A log of every run, with its time, duration and rows
 - Autocomplete, syntax colours, find and replace, and `Ctrl+Enter` to run
 - Long queries run in the background, so the window keeps responding
 
@@ -168,7 +171,8 @@ No. Filtering, editing, cleaning, pivoting and exporting all work without it. A 
 
 **How big can my files be?**
 CSV, JSON, Parquet and text are read by DuckDB, and only the rows on screen are held in memory,
-so millions of rows are fine. Excel files are slower, because each sheet has to be read into memory first.
+so millions of rows are fine. An Excel sheet shows its first 100 rows right away, and the rest is loaded when
+you need it, such as for a query, a filter or an edit. That first load of a large sheet can take a while.
 
 **Is my work saved when I close the app?**
 Imported files open in a temporary database. Press the save icon above the database list to keep it as a `.duckdb` file.
@@ -185,6 +189,7 @@ Easy Prep is young, and early feedback makes the biggest difference.
 - **Like it?** A star helps other people find it.
 
 To run the tests: `python -m unittest discover -s tests -t .`
+To measure memory use: `python tools/profile_memory.py` (needs `pip install psutil`)
 
 ## License
 

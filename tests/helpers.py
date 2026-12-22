@@ -5,6 +5,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -28,6 +29,11 @@ class AppTestCase(unittest.TestCase):
             os.environ[name] = str(self.folder / "home")
 
         from app import EasyPrepWindow
+
+        # The window that asks what to import: everything, unless a test says otherwise
+        patch = mock.patch("views.import_dialog.ImportDialog.exec", return_value=True)
+        self.import_dialog = patch.start()
+        self.addCleanup(patch.stop)
 
         self.window = EasyPrepWindow()
         self.window.show()

@@ -42,7 +42,6 @@ class LazyLoadingTest(AppTestCase):
             with (
                 self.subTest(path.suffix),
                 mock.patch.object(Parser, "read_lines", side_effect=AssertionError),
-                mock.patch.object(Parser, "read_sheet", side_effect=AssertionError),
             ):
                 self.open(path)
                 self.assert_one_page_in_memory()
