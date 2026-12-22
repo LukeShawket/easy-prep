@@ -2,29 +2,32 @@ from PyQt6.QtWidgets import (
     QWidget,
     QVBoxLayout,
     QHBoxLayout,
-    QLabel,
-    QPushButton,
     QFrame,
-    QScrollArea,
+    QMenu,
+    QSplitter,
     QStackedWidget,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 import re
 
+from views.database_panel import DatabasePanel
+from views.icons import IconButton
+from views.result_split import ResultSplit
 from views.table_view import DataTableView
 from views.sql_editor_view import SQLEditor
 from views.process_view import ProcessView
 
+RUN_SQL_TIP = "Run the selected SQL, or the whole query if nothing is selected (Ctrl+Enter)"
+RUN_TOOL_TIP = "Run this tool on the current table"
+
 
 class DashboardView(QWidget):
-    sheet_selected = pyqtSignal(str)
     action_selected = pyqtSignal(str)
+    undo_requested = pyqtSignal()
+    redo_requested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.sheet_buttons: dict[str, QPushButton] = {}
-        self.action_buttons: dict[str, QPushButton] = {}
-        self.kpi_labels: dict[str, QLabel] = {}
         self._build_ui()
 
     def _build_ui(self):
@@ -32,42 +35,7 @@ class DashboardView(QWidget):
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(14)
 
-        # Header
-        header = QLabel("File Overview")
-        header.setStyleSheet("font-size: 18px; font-weight: bold; color: #f8fafc;")
-        root.addWidget(header)
-
-        # KPI Cards row
-        cards_row = QHBoxLayout()
-        cards_row.setSpacing(12)
-        for key in ("Sheets", "Rows", "Columns", "File Size"):
-            card = QFrame()
-            card.setObjectName("Card")
-            card_layout = QVBoxLayout(card)
-            card_layout.setContentsMargins(16, 12, 16, 12)
-            card_layout.setSpacing(4)
-
-            title_lbl = QLabel(key)
-            title_lbl.setObjectName("MutedText")
-            val_lbl = QLabel("—")
-            val_lbl.setStyleSheet("font-size: 20px; font-weight: bold; color: #f8fafc;")
-
-            card_layout.addWidget(title_lbl)
-            card_layout.addWidget(val_lbl)
-            cards_row.addWidget(card, 1)
-            self.kpi_labels[key] = val_lbl
-
-        root.addLayout(cards_row)
-
-        # Main 3-column workspace
-        workspace = QHBoxLayout()
-        workspace.setSpacing(12)
-
-        # Left: Sheets sidebar
-        sheets_panel, self.sheets_layout = self._build_sidebar("SHEETS", width=190)
-        workspace.addWidget(sheets_panel)
-
-        # Center: Persistent contextual toolbar + single shared view stack
+        # Workspace card: contextual toolbar and shared view stack
         center_card = QFrame()
         center_card.setObjectName("Card")
         center_layout = QVBoxLayout(center_card)
@@ -78,29 +46,44 @@ class DashboardView(QWidget):
         action_bar.setSpacing(6)
 
         # Always visible
-        self.btn_data = QPushButton("Data")
-        self.btn_sql = QPushButton("SQL")
+        self.btn_data = IconButton("table-2", "Show the current table", "Data")
+        self.btn_sql = IconButton("square-terminal", "Show or hide the SQL editor", "SQL")
+        self.btn_actions = IconButton(
+            "zap", "Choose a tool to run on the current table", "Actions"
+        )
+        self.btn_actions.setObjectName("ActionsButton")
+        self.actions_menu = QMenu(self.btn_actions)
+        self.actions_menu.triggered.connect(
+            lambda action: self.action_selected.emit(action.data())
+        )
+        self.btn_actions.setMenu(self.actions_menu)
 
         # Contextual: Run (SQL + Plugins)
-        self.btn_run = QPushButton("Run")
-        self.btn_run.setObjectName("PrimaryButton")
+        self.btn_run = IconButton(
+            "play", RUN_TOOL_TIP, "Run", primary=True
+        )
 
         # Contextual: SQL-only
-        self.btn_run_block = QPushButton("Run Block")
-        self.btn_format_sql = QPushButton("Format")
-        self.btn_save_sql = QPushButton("Save SQL")
+        self.btn_format_sql = IconButton("text-align-start", "Put SQL keywords in capitals", "Format")
+        self.btn_save_sql = IconButton("file-code", "Save the query to a .sql file", "Save SQL")
 
         # Contextual: Plugin-only
-        self.btn_clear = QPushButton("Clear")
+        self.btn_clear = IconButton("eraser", "Reset this tool's options", "Clear")
 
         # Always visible (right side)
-        self.btn_save = QPushButton("Save")
+        self.btn_undo = IconButton("undo-2", "Nothing to undo")
+        self.btn_undo.clicked.connect(self.undo_requested)
+        self.btn_redo = IconButton("redo-2", "Nothing to redo")
+        self.btn_redo.clicked.connect(self.redo_requested)
+        self.btn_save = IconButton(
+            "save", "Save every row of the table or result on screen as a new table", "Save"
+        )
 
         for btn in (
             self.btn_data,
             self.btn_sql,
+            self.btn_actions,
             self.btn_run,
-            self.btn_run_block,
             self.btn_format_sql,
             self.btn_save_sql,
             self.btn_clear,
@@ -108,169 +91,103 @@ class DashboardView(QWidget):
             action_bar.addWidget(btn)
 
         action_bar.addStretch()
-        action_bar.addWidget(self.btn_save)
+        for btn in (self.btn_undo, self.btn_redo, self.btn_save):
+            action_bar.addWidget(btn)
 
         center_layout.addLayout(action_bar)
 
         # Single shared stack: 0 = Table View, 1 = SQL Editor, 2 = Process View
         self.center_stack = QStackedWidget()
 
-        self.table_view = DataTableView(editable=True)
+        self.table_view = DataTableView()
         self.sql_editor = SQLEditor()
         self.process_view = ProcessView()
 
-        self.center_stack.addWidget(self.table_view)     # index 0
-        self.center_stack.addWidget(self.sql_editor)     # index 1
-        self.center_stack.addWidget(self.process_view)   # index 2
+        # Results open inside these two views and never touch the data table
+        self.sql_page = ResultSplit(self.sql_editor)
+        self.tool_page = ResultSplit(self.process_view)
 
-        self.center_stack.currentChanged.connect(self._sync_action_bar)
-        self._sync_action_bar(0)
+        self.center_stack.addWidget(self.table_view)     # index 0
+        self.center_stack.addWidget(self.sql_page)       # index 1
+        self.center_stack.addWidget(self.tool_page)      # index 2
+
+        self.center_stack.currentChanged.connect(lambda _: self._sync_action_bar())
+        self._sync_action_bar()
 
         center_layout.addWidget(self.center_stack, 1)
-        workspace.addWidget(center_card, 1)
 
-        # Right: Actions sidebar
-        actions_panel, self.actions_layout = self._build_sidebar("ACTIONS", width=190)
-        workspace.addWidget(actions_panel)
+        # Left: database tree, resized by dragging the splitter
+        self.db_panel = DatabasePanel()
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.setHandleWidth(12)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.addWidget(self.db_panel)
+        self.splitter.addWidget(center_card)
+        self.splitter.setStretchFactor(0, 0)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([270, 970])
 
-        root.addLayout(workspace, 1)
+        root.addWidget(self.splitter, 1)
 
-    def _build_sidebar(self, title: str, width: int = 190):
-        panel = QFrame()
-        panel.setObjectName("Card")
-        panel.setFixedWidth(width)
+    def is_sql_view(self) -> bool:
+        return self.center_stack.currentWidget() is self.sql_page
 
-        outer = QVBoxLayout(panel)
-        outer.setContentsMargins(10, 12, 10, 10)
-        outer.setSpacing(8)
+    def is_tool_view(self) -> bool:
+        return self.center_stack.currentWidget() is self.tool_page
 
-        lbl = QLabel(title)
-        lbl.setObjectName("SectionTitle")
-        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        outer.addWidget(lbl)
-
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("background: transparent;")
-
-        container = QWidget()
-        container.setStyleSheet("background: transparent;")
-        btn_layout = QVBoxLayout(container)
-        btn_layout.setContentsMargins(0, 0, 0, 0)
-        btn_layout.setSpacing(6)
-        btn_layout.addStretch()
-
-        scroll.setWidget(container)
-        outer.addWidget(scroll, 1)
-
-        return panel, btn_layout
-
-    def _sync_action_bar(self, index: int):
-        current = self.center_stack.widget(index)
-        is_sql = current is self.sql_editor
-        is_plugin = current is self.process_view
+    def _sync_action_bar(self):
+        is_sql = self.is_sql_view()
+        is_plugin = self.is_tool_view()
 
         self.btn_run.setVisible(is_sql or is_plugin)
-        self.btn_run_block.setVisible(is_sql)
+        self.btn_run.setToolTip(RUN_SQL_TIP if is_sql else RUN_TOOL_TIP)
         self.btn_format_sql.setVisible(is_sql)
         self.btn_save_sql.setVisible(is_sql)
         self.btn_clear.setVisible(is_plugin)
 
+    def show_undo_state(self, undo_label: str, redo_label: str):
+        """Say what the undo and redo buttons would do. "" disables a button."""
+        for button, verb, label, keys in (
+            (self.btn_undo, "Undo", undo_label, "Ctrl+Z"),
+            (self.btn_redo, "Redo", redo_label, "Ctrl+Y"),
+        ):
+            button.setEnabled(bool(label))
+            button.setToolTip(
+                f"{verb} {label} ({keys})" if label else f"Nothing to {verb.lower()}"
+            )
+
     def show_table_view(self):
         self.center_stack.setCurrentWidget(self.table_view)
 
-    def show_sql_editor(self, sheet_name: str | None = None):
-        if sheet_name:
+    def show_sql_editor(self, table_ref: str | None = None):
+        """Open the editor on a table, given as a quoted SQL reference."""
+        if table_ref:
             current_sql = self.sql_editor.get_sql()
             if not current_sql:
-                self.sql_editor.set_sql(f'SELECT *\nFROM "{sheet_name}"\nLIMIT 100')
+                self.sql_editor.set_sql(f"SELECT *\nFROM {table_ref}\nLIMIT 100")
             else:
                 # Replace the table name after FROM while keeping the rest of your query
                 updated_sql = re.sub(
-                    r'(\bFROM\s+)(?:"[^"]+"|\S+)',
-                    rf'\1"{sheet_name}"',
+                    r'(\bFROM\s+)(?:"[^"]+"(?:\."[^"]+")*|[^\s;]+)',
+                    lambda match: match.group(1) + table_ref,
                     current_sql,
                     count=1,
                     flags=re.IGNORECASE,
                 )
                 self.sql_editor.set_sql(updated_sql)
-        self.center_stack.setCurrentWidget(self.sql_editor)
+        self.center_stack.setCurrentWidget(self.sql_page)
 
-    def toggle_sql_editor(self, sheet_name: str | None = None):
-        if self.center_stack.currentWidget() is self.sql_editor:
+    def toggle_sql_editor(self, table_ref: str | None = None):
+        if self.is_sql_view():
             self.show_table_view()
         else:
-            self.show_sql_editor(sheet_name)
+            # A query that is already written stays as it is, to match its results
+            self.show_sql_editor(None if self.sql_editor.get_sql() else table_ref)
 
-    def show_process_view(self, plugin_app, columns: list[str]):
-        self.process_view.load_plugin(plugin_app, columns)
-        self.center_stack.setCurrentWidget(self.process_view)
+    def show_process_view(self):
+        self.center_stack.setCurrentWidget(self.tool_page)
 
-    def load_workspace(self, work_space, action_names: list[str]):
-        self.update_kpis(
-            sheets=work_space.sheet_count,
-            rows=work_space.current_row_count,
-            columns=work_space.current_columns_count,
-            file_size=f"{work_space.memo_usage} MB",
-        )
-
-        # Populate Sheets sidebar
-        self._clear_layout(self.sheets_layout)
-        self.sheet_buttons.clear()
-        for name in work_space.raw_data.keys():
-            btn = self.add_sheet_button(name)
-            if name == work_space.current_sheet_name:
-                self._set_active_button(self.sheet_buttons, btn)
-
-        # Populate Actions sidebar
-        self._clear_layout(self.actions_layout)
-        self.action_buttons.clear()
-        for act_name in action_names:
-            btn = QPushButton(act_name)
-            btn.setMinimumHeight(36)
-            btn.clicked.connect(lambda checked, n=act_name: self._on_action_clicked(n))
-            self.actions_layout.insertWidget(self.actions_layout.count() - 1, btn)
-            self.action_buttons[act_name] = btn
-
-        # Load active sheet into table
-        self.table_view.load_dataframe(work_space.current_sheet)
-        self.show_table_view()
-
-    def add_sheet_button(self, name: str) -> QPushButton:
-        btn = QPushButton(name)
-        btn.setMinimumHeight(36)
-        btn.clicked.connect(lambda checked, n=name: self._on_sheet_clicked(n))
-        self.sheets_layout.insertWidget(self.sheets_layout.count() - 1, btn)
-        self.sheet_buttons[name] = btn
-        return btn
-
-    def update_kpis(self, sheets=None, rows=None, columns=None, file_size=None):
-        if sheets is not None:
-            self.kpi_labels["Sheets"].setText(f"{sheets:,}")
-        if rows is not None:
-            self.kpi_labels["Rows"].setText(f"{rows:,}")
-        if columns is not None:
-            self.kpi_labels["Columns"].setText(f"{columns:,}")
-        if file_size is not None:
-            self.kpi_labels["File Size"].setText(str(file_size))
-
-    def _on_sheet_clicked(self, name: str):
-        self._set_active_button(self.sheet_buttons, self.sheet_buttons[name])
-        self.sheet_selected.emit(name)
-
-    def _on_action_clicked(self, name: str):
-        self._set_active_button(self.action_buttons, self.action_buttons[name])
-        self.action_selected.emit(name)
-
-    def _set_active_button(self, group: dict[str, QPushButton], active_btn: QPushButton):
-        for btn in group.values():
-            btn.setObjectName("PrimaryButton" if btn is active_btn else "")
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
-
-    def _clear_layout(self, layout: QVBoxLayout):
-        while layout.count() > 1:  # keep trailing stretch
-            item = layout.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+    def set_actions(self, names: list[str]):
+        self.actions_menu.clear()
+        for name in names:
+            self.actions_menu.addAction(name.replace("&", "&&")).setData(name)

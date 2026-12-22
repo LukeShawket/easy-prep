@@ -1,11 +1,4 @@
-from PyQt6.QtWidgets import (
-    QWidget,
-    QVBoxLayout,
-    QHBoxLayout,
-    QPlainTextEdit,
-    QPushButton,
-    QLabel,
-)
+from PyQt6.QtWidgets import QVBoxLayout, QWidget
 from PyQt6.QtGui import (
     QSyntaxHighlighter,
     QTextCharFormat,
@@ -14,25 +7,35 @@ from PyQt6.QtGui import (
     QKeySequence,
     QShortcut,
 )
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal
 
+from models.completion import CompletionItem
 from services.sql_tokenizer import SQLTokenizer
+from views.code_editor import CodeEditor
+from views.completion_popup import CompletionPopup
+from views.find_bar import FindBar
+from views.theme import theme_manager
 
 
 class _SQLHighlighter(QSyntaxHighlighter):
+    _BOLD = ("KEYWORD", "PAGINATION", "CONTROL_FLOW", "FUNCTION")
+
     def __init__(self, document):
         super().__init__(document)
+        self._load_formats()
+        theme_manager.changed.connect(self._on_theme_changed)
+
+    def _load_formats(self):
         self.formats = {
-            "KEYWORD": self._make_fmt("#569CD6", bold=True),
-            "PAGINATION": self._make_fmt("#4EC9B0", bold=True),
-            "CONTROL_FLOW": self._make_fmt("#C586C0", bold=True),
-            "FUNCTION": self._make_fmt("#DCDCAA", bold=True),
-            "LOGICAL": self._make_fmt("#9CDCFE"),
-            "STRING": self._make_fmt("#CE9178"),
-            "COMMENT": self._make_fmt("#6A9955", italic=True),
-            "NUMBER": self._make_fmt("#B5CEA8"),
-            "OPERATOR": self._make_fmt("#D4D4D4"),
+            token_type: self._make_fmt(
+                color, bold=token_type in self._BOLD, italic=token_type == "COMMENT"
+            )
+            for token_type, color in theme_manager.colors.syntax.items()
         }
+
+    def _on_theme_changed(self):
+        self._load_formats()
+        self.rehighlight()
 
     def _make_fmt(self, color: str, bold: bool = False, italic: bool = False) -> QTextCharFormat:
         fmt = QTextCharFormat()
@@ -52,6 +55,8 @@ class _SQLHighlighter(QSyntaxHighlighter):
 
 class SQLEditor(QWidget):
     run_requested = pyqtSignal(str)
+    # Text of the editor, cursor position, and whether the user asked with Ctrl+Space
+    completion_requested = pyqtSignal(str, int, bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -64,62 +69,67 @@ class SQLEditor(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        self.editor = QPlainTextEdit()
-        self.editor.setFont(QFont("Consolas", 11))
+        self.editor = CodeEditor()
         self.editor.setPlaceholderText('SELECT *\nFROM "table_name"\nLIMIT 100')
-        self.editor.setStyleSheet(
-            """
-            QPlainTextEdit {
-                background-color: #181825;
-                color: #e2e8f0;
-                border: 1px solid #313244;
-                border-radius: 6px;
-                padding: 8px;
-                selection-background-color: #3b82f6;
-            }
-            """
-        )
+        self.editor.setObjectName("SqlText")
 
         self.highlighter = _SQLHighlighter(self.editor.document())
+        self.find_bar = FindBar(self.editor)
 
-        shortcut = QShortcut(QKeySequence("Ctrl+Return"), self.editor)
-        shortcut.activated.connect(self._emit_run)
+        self.completion_popup = CompletionPopup(self.editor)
+        self.editor.edited_by_key.connect(self._on_key_edit)
 
+        for keys, action in (
+            ("Ctrl+Return", self._emit_run),
+            ("Ctrl+F", self.find_bar.open_bar),
+            ("Ctrl+Space", lambda: self._request_completion(explicit=True)),
+        ):
+            shortcut = QShortcut(QKeySequence(keys), self)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(action)
+
+        layout.addWidget(self.find_bar)
         layout.addWidget(self.editor, 1)
 
     def set_sql(self, sql: str):
-        self.editor.setPlainText(sql)
+        self.completion_popup.hide()
+        self.editor.replace_text(sql)
+
+    def text(self) -> str:
+        return self.editor.toPlainText()
+
+    def switch_text(self, text: str):
+        """Show the query of another database. Undo can't go back to the previous one."""
+        self.completion_popup.hide()
+        if text != self.text():
+            self.editor.setPlainText(text)
 
     def get_sql(self) -> str:
         return self.editor.toPlainText().strip()
 
+    def get_sql_to_run(self) -> str:
+        """The selected SQL, or the whole query if nothing is selected."""
+        selected = self.editor.textCursor().selection().toPlainText().strip()
+        return selected or self.get_sql()
+
+    def show_completions(self, items: list[CompletionItem], typed: str):
+        self.completion_popup.show_items(items, typed)
+
+    def _on_key_edit(self, char: str):
+        # After a deletion, only update suggestions that are already on screen
+        if char or self.completion_popup.isVisible():
+            self._request_completion(explicit=False)
+
+    def _request_completion(self, explicit: bool):
+        self.completion_requested.emit(
+            self.editor.toPlainText(), len(self.editor.text_before_cursor()), explicit
+        )
+
     def _emit_run(self):
-        sql = self.get_sql()
+        self.completion_popup.hide()
+        sql = self.get_sql_to_run()
         if sql:
             self.run_requested.emit(sql)
 
-    def get_selected_or_current_block(self) -> str:
-        cursor = self.editor.textCursor()
-        if cursor.hasSelection():
-            return cursor.selectedText().replace("\u2029", "\n").strip()
-
-        # No selection: grab the SQL statement delimited by ';' around the cursor
-        text = self.editor.toPlainText()
-        pos = cursor.position()
-        start = text.rfind(";", 0, pos) + 1
-        end = text.find(";", pos)
-        if end == -1:
-            end = len(text)
-        return text[start:end].strip()
-
     def format_sql(self):
-        import re
-        sql = self.editor.toPlainText()
-        keywords = (
-            "select", "from", "where", "join", "left join", "right join",
-            "inner join", "outer join", "on", "group by", "order by",
-            "having", "limit", "offset", "union", "all", "as", "and", "or",
-        )
-        for kw in sorted(keywords, key=len, reverse=True):
-            sql = re.sub(rf"\b{kw}\b", kw.upper(), sql, flags=re.IGNORECASE)
-        self.editor.setPlainText(sql.strip())
+        self.set_sql(SQLTokenizer.capitalize_keywords(self.get_sql()))

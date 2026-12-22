@@ -1,51 +1,63 @@
+from collections.abc import Callable
+from threading import Event
+from typing import Any
+
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
 
 
-class WorkerSignals(QObject):
-    started = pyqtSignal(str)
-    finished = pyqtSignal(str)
-    error = pyqtSignal(str)
-    result = pyqtSignal(object)
+class _Signals(QObject):
+    succeeded = pyqtSignal(object)
+    failed = pyqtSignal(object)
 
 
-class _TaskRunnable(QRunnable):
-    def __init__(self, tasks, signals: WorkerSignals, p_text: str, c_text: str):
+class _Task(QRunnable):
+    def __init__(self, work: Callable[[], Any], signals: _Signals):
         super().__init__()
-        self.tasks = tasks if isinstance(tasks, list) else [tasks]
+        self.work = work
         self.signals = signals
-        self.p_text = p_text
-        self.c_text = c_text
+        self.done = Event()
 
     def run(self):
-        self.signals.started.emit(self.p_text or "Working...")
         try:
-            last_result = None
-            for task in self.tasks:
-                last_result = task()
-            self.signals.result.emit(last_result)
-            self.signals.finished.emit(self.c_text or "Ready")
-        except Exception as e:
-            self.signals.error.emit(str(e))
-            self.signals.finished.emit(f"Error: {e}")
+            result = self.work()
+        except Exception as e:  # reported by whoever started the task
+            self.signals.failed.emit(e)
+        else:
+            self.signals.succeeded.emit(result)
+        finally:
+            self.done.set()
 
 
 class DataWorker:
+    """Runs slow work in the background, so the window doesn't freeze."""
+
     def __init__(self):
         self.thread_pool = QThreadPool.globalInstance()
+        self._running: set[_Signals] = set()  # keeps them alive until they were delivered
 
-    def run(self, tasks, progress=None, done=None, on_error=None, p_text="", c_text=""):
-        signals = WorkerSignals()
+    def run(
+        self,
+        work: Callable[[], Any],
+        on_success: Callable[[Any], None],
+        on_failure: Callable[[Exception], None],
+    ) -> Event:
+        """Start the work. One of the callbacks runs later, on the window's own thread.
 
-        if progress:
-            signals.started.connect(lambda msg: progress(msg, True))
-            signals.finished.connect(lambda msg: progress(msg, False))
-        if done:
-            signals.finished.connect(lambda _: done())
-        if on_error:
-            signals.error.connect(on_error)
+        Returns an event that is set once the work itself is over.
+        """
+        signals = _Signals()
+        self._running.add(signals)
 
-        runnable = _TaskRunnable(tasks, signals, p_text, c_text)
-        # Keep a reference on the runnable so Qt doesn't garbage-collect signals mid-flight
-        runnable._signals_ref = signals
-        self.thread_pool.start(runnable)
+        def deliver(callback, value):
+            self._running.discard(signals)
+            callback(value)
 
+        signals.succeeded.connect(lambda result: deliver(on_success, result))
+        signals.failed.connect(lambda error: deliver(on_failure, error))
+        task = _Task(work, signals)
+        self.thread_pool.start(task)
+        return task.done
+
+    def wait(self, timeout_ms: int):
+        """Give the tasks that are still running some time to end."""
+        self.thread_pool.waitForDone(timeout_ms)

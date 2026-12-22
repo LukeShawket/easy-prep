@@ -4,50 +4,22 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
-    QPushButton,
     QFrame,
-    QFileDialog,
+    QScrollArea,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 
-
-class DropZoneFrame(QFrame):
-    file_dropped = pyqtSignal(str)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("DropZone")
-        self.setAcceptDrops(True)
-
-    def dragEnterEvent(self, event):
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-            self.setProperty("dragging", True)
-            self.style().unpolish(self)
-            self.style().polish(self)
-        else:
-            event.ignore()
-
-    def dragLeaveEvent(self, event):
-        self.setProperty("dragging", False)
-        self.style().unpolish(self)
-        self.style().polish(self)
-
-    def dropEvent(self, event):
-        self.setProperty("dragging", False)
-        self.style().unpolish(self)
-        self.style().polish(self)
-
-        urls = event.mimeData().urls()
-        if urls:
-            local_path = urls[0].toLocalFile()
-            if local_path:
-                self.file_dropped.emit(local_path)
+from views.icons import IconButton, IconLabel
+from views.row_button import RowButton
 
 
 class HomeView(QWidget):
-    file_selected = pyqtSignal(str)
-    folder_selected = pyqtSignal(str)
+    open_file_requested = pyqtSignal()
+    open_folder_requested = pyqtSignal()
+    temp_requested = pyqtSignal()
+    create_requested = pyqtSignal()
+    settings_requested = pyqtSignal()
+    recent_selected = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -76,20 +48,19 @@ class HomeView(QWidget):
         root.addLayout(hero)
 
         # Drop Zone
-        self.drop_zone = DropZoneFrame()
-        self.drop_zone.file_dropped.connect(self.file_selected.emit)
+        self.drop_zone = QFrame()
+        self.drop_zone.setObjectName("DropZone")
 
         dz_layout = QVBoxLayout(self.drop_zone)
         dz_layout.setContentsMargins(32, 40, 32, 40)
         dz_layout.setSpacing(10)
         dz_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        icon_label = QLabel("📄")
-        icon_label.setStyleSheet("font-size: 38px; background: transparent;")
+        icon_label = IconLabel("file-text", size=44)
         icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         dz_title = QLabel("Drop files or a folder here")
-        dz_title.setStyleSheet("font-size: 18px; font-weight: 600; background: transparent;")
+        dz_title.setObjectName("DropTitle")
         dz_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         dz_hint = QLabel("CSV • XLSX • XLS • PARQUET • JSON • TXT")
@@ -100,14 +71,17 @@ class HomeView(QWidget):
         btn_row.setSpacing(10)
         btn_row.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        self.btn_open_file = QPushButton("Open File")
-        self.btn_open_file.setObjectName("PrimaryButton")
+        self.btn_open_file = IconButton(
+            "file-text", "Open a data file or database", "Open File", primary=True
+        )
         self.btn_open_file.setMinimumWidth(160)
-        self.btn_open_file.clicked.connect(self._browse_file)
+        self.btn_open_file.clicked.connect(lambda: self.open_file_requested.emit())
 
-        self.btn_open_folder = QPushButton("Open Folder")
+        self.btn_open_folder = IconButton(
+            "folder-open", "Choose data files from a folder", "Open Folder"
+        )
         self.btn_open_folder.setMinimumWidth(160)
-        self.btn_open_folder.clicked.connect(self._browse_folder)
+        self.btn_open_folder.clicked.connect(lambda: self.open_folder_requested.emit())
 
         btn_row.addWidget(self.btn_open_file)
         btn_row.addWidget(self.btn_open_folder)
@@ -120,94 +94,101 @@ class HomeView(QWidget):
 
         root.addWidget(self.drop_zone)
 
-        # Bottom Section (Recent Files + Quick Actions)
+        # Bottom Section (Recently Opened + Quick Actions)
         bottom = QHBoxLayout()
         bottom.setSpacing(20)
 
-        bottom.addWidget(self._build_recent_files(), 1)
+        bottom.addWidget(self._build_recent(), 1)
         bottom.addWidget(self._build_quick_actions(), 1)
 
         root.addLayout(bottom, 1)
 
-    def _build_recent_files(self) -> QFrame:
-        card = QFrame()
-        card.setObjectName("Card")
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(10)
+    def set_dragging(self, is_dragging: bool):
+        """Light up the drop area while files are held over the window."""
+        self.drop_zone.setProperty("dragging", is_dragging)
+        self.drop_zone.style().unpolish(self.drop_zone)
+        self.drop_zone.style().polish(self.drop_zone)
 
-        heading = QLabel("Recent Files")
-        heading.setObjectName("SectionTitle")
-        layout.addWidget(heading)
+    def show_recent(self, paths: list[str]):
+        """List the files, folders and databases that were opened last."""
+        while (item := self._recent_rows.takeAt(0)) is not None:
+            item.widget().hide()
+            item.widget().deleteLater()  # later, as one of them may just have been clicked
 
-        # Placeholder rows (we'll wire real persistence later)
-        self.recent_container = QVBoxLayout()
-        self.recent_container.setSpacing(8)
-        layout.addLayout(self.recent_container)
+        for path in paths:
+            target = Path(path)
+            row = RowButton(
+                self._recent_icon(target), target.name or path, str(target.parent), f"Open {path}"
+            )
+            row.clicked.connect(lambda _, chosen=path: self.recent_selected.emit(chosen))
+            self._recent_rows.addWidget(row)
+        self._no_recent.setVisible(not paths)
+        self._recent_scroll.setVisible(bool(paths))
 
-        placeholder = [
-            ("inventory.xlsx", "Today"),
-            ("parts_master.csv", "Yesterday"),
-            ("pricing_update.xlsx", "2 days ago"),
-        ]
-        for filename, when in placeholder:
-            row = QHBoxLayout()
-            name_lbl = QLabel(f"📄 {filename}")
-            date_lbl = QLabel(when)
-            date_lbl.setObjectName("MutedText")
-            row.addWidget(name_lbl)
-            row.addStretch()
-            row.addWidget(date_lbl)
-            self.recent_container.addLayout(row)
+    @staticmethod
+    def _recent_icon(path: Path) -> str:
+        if path.suffix.lower() == ".duckdb":
+            return "database"
+        return "file-text" if path.suffix else "folder"
 
+    def _build_recent(self) -> QFrame:
+        card, layout = self._build_card("Recently Opened")
+
+        self._no_recent = QLabel("Files and databases you open will be listed here.")
+        self._no_recent.setObjectName("MutedText")
+        self._no_recent.setWordWrap(True)
+        self._no_recent.setContentsMargins(10, 0, 10, 0)
+        layout.addWidget(self._no_recent)
+
+        container = QWidget()
+        container.setObjectName("FormContainer")
+        column = QVBoxLayout(container)
+        column.setContentsMargins(0, 0, 0, 0)
+        self._recent_rows = QVBoxLayout()
+        self._recent_rows.setSpacing(2)
+        column.addLayout(self._recent_rows)
+        column.addStretch()
+
+        self._recent_scroll = QScrollArea()
+        self._recent_scroll.setObjectName("FormScroll")
+        self._recent_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._recent_scroll.setWidgetResizable(True)
+        self._recent_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._recent_scroll.setWidget(container)
+        layout.addWidget(self._recent_scroll, 1)
         layout.addStretch()
         return card
 
     def _build_quick_actions(self) -> QFrame:
-        card = QFrame()
-        card.setObjectName("Card")
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(10)
-
-        heading = QLabel("Quick Actions")
-        heading.setObjectName("SectionTitle")
-        layout.addWidget(heading)
-
-        actions = [
-            ("🧹 Clean Data", "Remove blanks, whitespace, and duplicates"),
-            ("🔀 Split Columns", "Delimiter-based column splitting"),
-            ("💻 SQL Query", "Query loaded sheets locally with DuckDB"),
-        ]
-        for title_text, desc_text in actions:
-            item = QVBoxLayout()
-            item.setSpacing(2)
-            t = QLabel(title_text)
-            t.setStyleSheet("font-weight: 600;")
-            d = QLabel(desc_text)
-            d.setObjectName("MutedText")
-            item.addWidget(t)
-            item.addWidget(d)
-            layout.addLayout(item)
-
+        card, layout = self._build_card("Quick Actions")
+        actions = (
+            ("file-text", "Open File", "A data file or DuckDB database", self.open_file_requested),
+            ("folder-open", "Open Folder", "Choose files to load together", self.open_folder_requested),
+            ("zap", "Open Temp DB", "Start empty, without a file", self.temp_requested),
+            ("database", "Create New DB", "Make a database file that stays", self.create_requested),
+            ("settings", "Settings", "Theme, text size, rows and messages", self.settings_requested),
+        )
+        self.action_buttons = []
+        for icon, title, detail, signal in actions:
+            button = RowButton(icon, title, detail, f"{title}: {detail[0].lower()}{detail[1:]}")
+            button.clicked.connect(lambda _, requested=signal: requested.emit())
+            layout.addWidget(button)
+            self.action_buttons.append(button)
         layout.addStretch()
         return card
 
-    def _browse_file(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Open Data File",
-            str(Path.home() / "Downloads"),
-            "Data Files (*.csv *.xlsx *.xls *.parquet *.pq *.json *.txt);;All Files (*)",
-        )
-        if path:
-            self.file_selected.emit(path)
+    @staticmethod
+    def _build_card(title: str) -> tuple[QFrame, QVBoxLayout]:
+        card = QFrame()
+        card.setObjectName("Card")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(12, 14, 12, 12)
+        layout.setSpacing(4)
 
-    def _browse_folder(self):
-        folder = QFileDialog.getExistingDirectory(
-            self,
-            "Open Folder",
-            str(Path.home() / "Downloads"),
-        )
-        if folder:
-            self.folder_selected.emit(folder)
+        heading = QLabel(title)
+        heading.setObjectName("SectionTitle")
+        heading.setContentsMargins(10, 0, 0, 4)
+        layout.addWidget(heading)
+        return card, layout

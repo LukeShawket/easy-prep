@@ -1,103 +1,67 @@
+import numpy as np
 import pandas as pd
-from PyQt6.QtCore import QAbstractTableModel, Qt, QModelIndex, pyqtSignal
+from PyQt6.QtCore import QAbstractTableModel, QModelIndex, Qt, pyqtSignal
+
+from models.grid import GridPage
 
 
-class PandasTableModel(QAbstractTableModel):
-    data_edited = pyqtSignal(int, int, object)  # row, col, new_value
-    column_renamed = pyqtSignal(str, str)      # old_name, new_name
+class GridTableModel(QAbstractTableModel):
+    """Shows one page of rows. Edits are only reported: whoever listens applies them."""
 
-    def __init__(self, df: pd.DataFrame | None = None, editable: bool = True):
+    cell_edited = pyqtSignal(object, int, str)  # row id, column, text
+
+    def __init__(self):
         super().__init__()
-        self._df = df if df is not None else pd.DataFrame()
-        self.editable = editable
+        self.page = GridPage()
 
-    def set_dataframe(self, df: pd.DataFrame):
+    def set_page(self, page: GridPage):
+        same_rows = page.row_ids and page.row_ids == self.page.row_ids
+        if same_rows and list(page.rows.columns) == list(self.page.rows.columns):
+            # Same rows with new values: keep the selection and scroll position
+            self.page = page
+            last = self.index(self.rowCount() - 1, self.columnCount() - 1)
+            self.dataChanged.emit(self.index(0, 0), last)
+            return
         self.beginResetModel()
-        self._df = df
+        self.page = page
         self.endResetModel()
 
-    def get_dataframe(self) -> pd.DataFrame:
-        return self._df
+    def column_names(self) -> list[str]:
+        return [str(column) for column in self.page.rows.columns]
 
     def rowCount(self, parent=QModelIndex()) -> int:
-        return 0 if parent.isValid() else len(self._df.index)
+        return 0 if parent.isValid() else len(self.page.rows.index)
 
     def columnCount(self, parent=QModelIndex()) -> int:
-        return 0 if parent.isValid() else len(self._df.columns)
+        return 0 if parent.isValid() else len(self.page.rows.columns)
 
     def data(self, index: QModelIndex, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid():
             return None
-        value = self._df.iat[index.row(), index.column()]
         if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
-            return "" if pd.isna(value) else str(value)
+            value = self.page.rows.iat[index.row(), index.column()]
+            if isinstance(value, np.ndarray):
+                return str(value.tolist())  # [1, 2] can be typed back, unlike [1 2]
+            is_empty = pd.api.types.is_scalar(value) and pd.isna(value)
+            return "" if is_empty else str(value)
         return None
 
     def setData(self, index: QModelIndex, value, role=Qt.ItemDataRole.EditRole) -> bool:
-        if not index.isValid() or role != Qt.ItemDataRole.EditRole or not self.editable:
+        if not index.isValid() or role != Qt.ItemDataRole.EditRole or not self.page.can_edit:
             return False
-
-        row, col = index.row(), index.column()
-        col_dtype = self._df.dtypes.iloc[col]
-
-        try:
-            if value == "":
-                casted = pd.NA
-            elif pd.api.types.is_integer_dtype(col_dtype):
-                casted = int(value)
-            elif pd.api.types.is_float_dtype(col_dtype):
-                casted = float(value)
-            elif pd.api.types.is_bool_dtype(col_dtype):
-                casted = str(value).strip().lower() in ("true", "1", "yes")
-            else:
-                casted = value
-        except (ValueError, TypeError):
-            # Reject invalid type conversion rather than corrupting the column
-            return False
-
-        self._df.iat[row, col] = casted
-        self.dataChanged.emit(index, index, [Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole])
-        self.data_edited.emit(row, col, casted)
-        return True
+        if value != self.data(index, role):
+            self.cell_edited.emit(self.page.row_ids[index.row()], index.column(), value)
+        return False  # the cell keeps its value until the change is applied
 
     def flags(self, index: QModelIndex):
         if not index.isValid():
             return Qt.ItemFlag.NoItemFlags
         base = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
-        if self.editable:
-            base |= Qt.ItemFlag.ItemIsEditable
-        return base
+        return base | Qt.ItemFlag.ItemIsEditable if self.page.can_edit else base
 
     def headerData(self, section: int, orientation: Qt.Orientation, role=Qt.ItemDataRole.DisplayRole):
         if role != Qt.ItemDataRole.DisplayRole:
             return None
         if orientation == Qt.Orientation.Horizontal:
-            return str(self._df.columns[section])
-        return str(self._df.index[section])
-
-    def sort(self, column: int, order: Qt.SortOrder = Qt.SortOrder.AscendingOrder):
-        if self._df.empty:
-            return
-        self.layoutAboutToBeChanged.emit()
-        col_name = self._df.columns[column]
-        ascending = order == Qt.SortOrder.AscendingOrder
-        self._df.sort_values(by=col_name, ascending=ascending, inplace=True, kind="mergesort")
-        self._df.reset_index(drop=True, inplace=True)
-        self.layoutChanged.emit()
-
-    def rename_column(self, col_index: int, new_name: str) -> bool:
-        new_name = new_name.strip()
-        if not new_name or col_index < 0 or col_index >= len(self._df.columns):
-            return False
-
-        old_name = str(self._df.columns[col_index])
-        if new_name == old_name or new_name in self._df.columns:
-            return False
-
-        cols = list(self._df.columns)
-        cols[col_index] = new_name
-        self._df.columns = cols
-
-        self.headerDataChanged.emit(Qt.Orientation.Horizontal, col_index, col_index)
-        self.column_renamed.emit(old_name, new_name)
-        return True
+            return str(self.page.rows.columns[section])
+        return f"{self.page.first_row + section + 1:,}"

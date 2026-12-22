@@ -21,3 +21,13 @@ dist/
 __pycache__/
 *.py[cod]
 context_dump*.txt
+
+# Notes and settings for Claude, kept on this computer only
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+GOALS.md
+GOALS.MD
+
+# More virtual environments
+.venv/
