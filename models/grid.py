@@ -1,8 +1,10 @@
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import pandas as pd
 
 from models.history import History
+from models.run_log import RunEntry
 
 
 @dataclass(frozen=True, eq=False)
@@ -20,6 +22,7 @@ class GridContent:
     order_by: int | None = None  # index of the sorted column
     descending: bool = False
     page: int = 0
+    rerun: Callable[[], None] | None = None  # runs what made this result again
 
 
 @dataclass(eq=False)
@@ -33,6 +36,8 @@ class GridPage:
     page: int = 0
     page_count: int = 1
     can_edit: bool = False
+    is_preview: bool = False  # the first rows of an Excel sheet that isn't loaded yet
+    is_estimate: bool = False  # total_rows is only what the file claims
 
 
 @dataclass(eq=False)
@@ -41,3 +46,12 @@ class GridState:
 
     content: GridContent | None = None
     history: History = field(default_factory=History)
+    # Only for results of queries and tools
+    runs: list[RunEntry] = field(default_factory=list)  # newest first
+    shows_log: bool = False  # the last run returned no rows, so only the log is open
+
+    MAX_RUNS = 200
+
+    def add_run(self, entry: RunEntry):
+        self.runs.insert(0, entry)
+        del self.runs[self.MAX_RUNS :]

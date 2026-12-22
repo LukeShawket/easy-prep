@@ -21,6 +21,14 @@ class DatabaseFiles:
         return Path(tempfile.mkdtemp(prefix="easy_prep_")) / f"{name}{cls.SUFFIX}"
 
     @staticmethod
+    def copy_aside(source: Path, folder: Path) -> Path:
+        """Copy a file into the folder of a temporary database, under a name of its own."""
+        handle, target = tempfile.mkstemp(prefix="source_", suffix=source.suffix, dir=folder)
+        os.close(handle)
+        shutil.copyfile(source, target)
+        return Path(target)
+
+    @staticmethod
     def delete_folder(folder: Path):
         shutil.rmtree(folder, ignore_errors=True)
 

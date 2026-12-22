@@ -63,9 +63,19 @@ class CustomTitleBar(WindowTitleBar):
         self.btn_home = IconButton("house", "Home")
         self.btn_back = IconButton("table-2", "Back to your data")
         self.btn_open = IconButton("folder-open", "Open a file, folder or database")
-        self.act_open_file, self.act_open_folder = self._add_menu(
-            self.btn_open, "File or Database...", "Folder..."
+        (
+            self.act_open_file,
+            self.act_open_folder,
+            self.act_new_temp,
+            self.act_new_database,
+        ) = self._add_menu(
+            self.btn_open,
+            "File or Database...",
+            "Folder...",
+            "New Empty Temp DB",
+            "New Saved DB...",
         )
+        self.btn_open.menu().insertSeparator(self.act_new_temp)
         self.btn_import = IconButton("import", "Import files or a folder into the current database")
         self.act_import_files, self.act_import_folder = self._add_menu(
             self.btn_import, "Files...", "Folder..."

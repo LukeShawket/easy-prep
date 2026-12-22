@@ -517,7 +517,49 @@ QPushButton#RowButton {
 }
 
 QPushButton#RowButton:hover {
+    background-color: transparent;
+}
+
+QPushButton#RowButton[highlighted="true"] {
     background-color: $hover;
+}
+
+QPushButton#RowButton:pressed {
+    background-color: $border_strong;
+}
+
+QTabBar#ViewTabs {
+    background: transparent;
+    border: none;
+}
+
+QTabBar#ViewTabs::tab {
+    background: transparent;
+    color: $muted;
+    border: none;
+    border-bottom: 2px solid transparent;
+    padding: 5px 10px;
+    margin-right: 2px;
+}
+
+QTabBar#ViewTabs::tab:hover {
+    color: $text;
+    background-color: $hover;
+}
+
+QTabBar#ViewTabs::tab:selected {
+    color: $heading;
+    border-bottom-color: $accent;
+}
+
+QPushButton#TabClose {
+    border: none;
+    padding: 0px;
+    border-radius: 4px;
+}
+
+QPushButton#TabClose:hover {
+    background-color: $border_strong;
 }
 
 QPushButton#RowButton:focus {

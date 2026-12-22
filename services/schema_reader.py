@@ -2,6 +2,7 @@ from collections import defaultdict
 
 from duckdb import DuckDBPyConnection
 
+from models.catalog import ListedTable
 from models.completion import ColumnInfo, SchemaSnapshot, TableInfo
 
 # "temp" holds what CREATE TEMP TABLE and CREATE TEMP VIEW make
@@ -27,7 +28,10 @@ class SchemaReader:
     """Reads the names that the SQL editor can suggest from the DuckDB catalog."""
 
     @staticmethod
-    def read(db: DuckDBPyConnection, database: str) -> SchemaSnapshot:
+    def read(
+        db: DuckDBPyConnection, database: str, listed: list[ListedTable] | None = None
+    ) -> SchemaSnapshot:
+        """`listed` are Excel sheets that aren't in the database yet."""
         columns = defaultdict(list)
         for *table, name, data_type in db.execute(_COLUMNS_SQL, [database]).fetchall():
             columns[tuple(table)].append(ColumnInfo(name, data_type))
@@ -37,6 +41,15 @@ class SchemaReader:
             for owner, schema, name, kind in db.execute(
                 _TABLES_SQL, [database, database]
             ).fetchall()
+        )
+        tables += tuple(
+            TableInfo(
+                table.relation.schema,
+                table.relation.name,
+                "table",
+                tuple(ColumnInfo(name, "") for name in table.columns),
+            )
+            for table in listed or ()
         )
         reserved = frozenset(row[0] for row in db.execute(_RESERVED_SQL).fetchall())
         return SchemaSnapshot(tables, reserved)

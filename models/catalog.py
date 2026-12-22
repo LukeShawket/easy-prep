@@ -19,6 +19,14 @@ class Relation(NamedTuple):
         return quote_name(*self)
 
 
+class ListedTable(NamedTuple):
+    """An Excel sheet that is offered as a table, but isn't in the database yet."""
+
+    relation: Relation
+    columns: tuple[str, ...]
+    row_estimate: int | None
+
+
 @dataclass
 class CatalogNode:
     """One entry in the database tree, such as a folder, a table or a column."""

@@ -62,10 +62,6 @@ class WorkSpaceList:
                 return key
         return None
 
-    def find_blank(self) -> int | None:
-        """Key of an open temporary database that is still empty."""
-        return next((key for key, work_space in self._open.items() if work_space.is_blank), None)
-
     def unused_name(self, name: str) -> str:
         """The name itself, or with a number if an open database already has it."""
         taken = {work_space.db_name.lower() for work_space in self._open.values()}

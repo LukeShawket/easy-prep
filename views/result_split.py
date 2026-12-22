@@ -5,17 +5,27 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QSplitter,
+    QStackedWidget,
+    QTabBar,
     QVBoxLayout,
     QWidget,
 )
 
+from models.run_log import RunEntry
 from views.icons import IconButton
+from views.run_log_view import RunLogView
 from views.table_view import DataTableView
 
 
 class ResultSplit(QSplitter):
-    """A view with a results panel, which slides up from the bottom to show rows."""
+    """A view with a results panel, which slides up from the bottom.
 
+    The panel has a tab with a log of what was run, and one with the resulting table.
+    The table's tab is hidden if there is no such table.
+    """
+
+    LOG_TAB = 0
+    TABLE_TAB = 1
     HEADER_HEIGHT = 34
     MIN_OPEN_HEIGHT = 160
     DURATION = 160  # milliseconds
@@ -23,7 +33,9 @@ class ResultSplit(QSplitter):
     def __init__(self, main: QWidget, parent=None):
         super().__init__(Qt.Orientation.Vertical, parent)
         self.main = main
-        self.table_view = DataTableView()
+        self.table_view = DataTableView(for_results=True)
+        self.log_view = RunLogView()
+        self.has_table = False
         self.is_open = False
         self._open_height = 0  # as the user last left it, 0 for half of the view
 
@@ -42,8 +54,20 @@ class ResultSplit(QSplitter):
         self.clear()
 
     def _build_panel(self) -> QFrame:
+        self.tabs = QTabBar()
+        self.tabs.setObjectName("ViewTabs")
+        self.tabs.setDrawBase(False)
+        self.tabs.setExpanding(False)
+        self.tabs.addTab("Log")
+        self.tabs.addTab("Result Table")
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.log_view)
+        self.pages.addWidget(self.table_view)
+        self.tabs.currentChanged.connect(self.pages.setCurrentIndex)
+        self.tabs.tabBarClicked.connect(self._on_tab_clicked)
+
         self.title = QLabel()
-        self.title.setObjectName("SectionTitle")
+        self.title.setObjectName("MutedText")
         self.btn_toggle = IconButton("chevron-down", "Collapse the results")
         self.btn_toggle.setObjectName("IconButton")
         self.btn_toggle.setFixedSize(26, 26)
@@ -53,7 +77,9 @@ class ResultSplit(QSplitter):
         header.setFixedHeight(self.HEADER_HEIGHT)
         header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(0, 0, 0, 0)
-        header_layout.addWidget(self.title, 1)
+        header_layout.addWidget(self.tabs)
+        header_layout.addStretch()
+        header_layout.addWidget(self.title)
         header_layout.addWidget(self.btn_toggle)
 
         self.panel = QFrame()
@@ -62,15 +88,29 @@ class ResultSplit(QSplitter):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
         layout.addWidget(header)
-        layout.addWidget(self.table_view, 1)
-        layout.addStretch()  # keeps the header at the top while the table is hidden
+        layout.addWidget(self.pages, 1)
+        layout.addStretch()  # keeps the header at the top while the pages are hidden
         return self.panel
 
     # --- Public API ---
 
     def open(self, title: str):
-        """Show the results panel under a title."""
+        """Show the table in the results panel, under a title."""
+        self._show_tabs(title, has_table=True)
+
+    def open_log(self):
+        """Show only the log, because there is no table."""
+        self._show_tabs("", has_table=False)
+
+    def set_log(self, entries: list[RunEntry]):
+        self.log_view.set_entries(entries)
+
+    def _show_tabs(self, title: str, has_table: bool):
         self.title.setText(title)
+        self.has_table = has_table
+        self.tabs.setTabVisible(self.TABLE_TAB, has_table)
+        self.tabs.setCurrentIndex(self.TABLE_TAB if has_table else self.LOG_TAB)
+        self.pages.setCurrentIndex(self.tabs.currentIndex())
         self.panel.show()
         if not self.is_open:
             self._set_open(True)
@@ -78,11 +118,15 @@ class ResultSplit(QSplitter):
     def clear(self):
         """Take the panel away, since there are no results."""
         self._slide.stop()
-        self.is_open = False
+        self.is_open = self.has_table = False
         self.panel.hide()
 
     def toggle(self):
         self._set_open(not self.is_open)
+
+    def _on_tab_clicked(self, index: int):
+        if index >= 0 and not self.is_open:
+            self.toggle()
 
     # --- Sliding ---
 
@@ -96,7 +140,7 @@ class ResultSplit(QSplitter):
             self._open_height = start
         self.is_open = is_open
         self.panel.setMaximumHeight(QWIDGETSIZE_MAX)
-        self.table_view.hide()  # it would be squashed while the panel slides
+        self.pages.hide()  # they would be squashed while the panel slides
 
         self._slide.stop()
         if not self.isVisible():
@@ -118,7 +162,7 @@ class ResultSplit(QSplitter):
 
     def _finish_slide(self):
         self._set_panel_height(self._target_height())
-        self.table_view.setVisible(self.is_open)
+        self.pages.setVisible(self.is_open)
         if not self.is_open:
             self.panel.setMaximumHeight(self.HEADER_HEIGHT)  # keeps it from being dragged
 

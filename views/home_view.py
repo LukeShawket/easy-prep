@@ -11,14 +11,12 @@ from PyQt6.QtCore import Qt, pyqtSignal
 
 from views.icons import IconButton, IconLabel
 from views.row_button import RowButton
+from views.usage_report import UsageReport
 
 
 class HomeView(QWidget):
     open_file_requested = pyqtSignal()
     open_folder_requested = pyqtSignal()
-    temp_requested = pyqtSignal()
-    create_requested = pyqtSignal()
-    settings_requested = pyqtSignal()
     recent_selected = pyqtSignal(str)
 
     def __init__(self, parent=None):
@@ -94,12 +92,12 @@ class HomeView(QWidget):
 
         root.addWidget(self.drop_zone)
 
-        # Bottom Section (Recently Opened + Quick Actions)
+        # Bottom Section (Recently Opened + Usage Report)
         bottom = QHBoxLayout()
         bottom.setSpacing(20)
 
         bottom.addWidget(self._build_recent(), 1)
-        bottom.addWidget(self._build_quick_actions(), 1)
+        bottom.addWidget(self._build_usage_report(), 1)
 
         root.addLayout(bottom, 1)
 
@@ -109,21 +107,25 @@ class HomeView(QWidget):
         self.drop_zone.style().unpolish(self.drop_zone)
         self.drop_zone.style().polish(self.drop_zone)
 
-    def show_recent(self, paths: list[str]):
-        """List the files, folders and databases that were opened last."""
+    def show_recent(self, recent: list[tuple[str, str]]):
+        """List the files, folders and databases that were opened last, and when that was."""
         while (item := self._recent_rows.takeAt(0)) is not None:
             item.widget().hide()
             item.widget().deleteLater()  # later, as one of them may just have been clicked
 
-        for path in paths:
+        for path, opened in recent:
             target = Path(path)
             row = RowButton(
-                self._recent_icon(target), target.name or path, str(target.parent), f"Open {path}"
+                self._recent_icon(target),
+                target.name or path,
+                str(target.parent),
+                f"Open {path}",
+                trailing=opened,
             )
             row.clicked.connect(lambda _, chosen=path: self.recent_selected.emit(chosen))
             self._recent_rows.addWidget(row)
-        self._no_recent.setVisible(not paths)
-        self._recent_scroll.setVisible(bool(paths))
+        self._no_recent.setVisible(not recent)
+        self._recent_scroll.setVisible(bool(recent))
 
     @staticmethod
     def _recent_icon(path: Path) -> str:
@@ -161,22 +163,10 @@ class HomeView(QWidget):
         layout.addStretch()
         return card
 
-    def _build_quick_actions(self) -> QFrame:
-        card, layout = self._build_card("Quick Actions")
-        actions = (
-            ("file-text", "Open File", "A data file or DuckDB database", self.open_file_requested),
-            ("folder-open", "Open Folder", "Choose files to load together", self.open_folder_requested),
-            ("zap", "Open Temp DB", "Start empty, without a file", self.temp_requested),
-            ("database", "Create New DB", "Make a database file that stays", self.create_requested),
-            ("settings", "Settings", "Theme, text size, rows and messages", self.settings_requested),
-        )
-        self.action_buttons = []
-        for icon, title, detail, signal in actions:
-            button = RowButton(icon, title, detail, f"{title}: {detail[0].lower()}{detail[1:]}")
-            button.clicked.connect(lambda _, requested=signal: requested.emit())
-            layout.addWidget(button)
-            self.action_buttons.append(button)
-        layout.addStretch()
+    def _build_usage_report(self) -> QFrame:
+        card, layout = self._build_card("Usage Report")
+        self.usage_report = UsageReport()
+        layout.addWidget(self.usage_report, 1)
         return card
 
     @staticmethod

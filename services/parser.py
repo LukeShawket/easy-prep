@@ -1,9 +1,10 @@
 from pathlib import Path
-from zipfile import BadZipFile
 
 import pandas as pd
 
 from models.data_file import DataFile
+from models.import_item import ImportItem
+from services.excel_reader import ExcelBook
 
 
 class Parser:
@@ -29,14 +30,37 @@ class Parser:
         return sorted(files, key=lambda file: file.name.lower())
 
     @classmethod
-    def scan_files(cls, paths: list[str]) -> tuple[dict[str, dict], list[str]]:
+    def list_items(cls, paths: list[str]) -> list[ImportItem]:
+        """What can be imported from some files: each file, or each sheet of a workbook."""
+        items = []
+        for path in dict.fromkeys(paths):
+            file = Path(path)
+            try:
+                size = DataFile(path, file.name, file.stat().st_size).size_text
+                sheets = cls._sheets(file)
+            except (OSError, ValueError):  # importing it will say what is wrong
+                size, sheets = "", [None]
+            if len(sheets) == 1:
+                items.append(ImportItem(path, file.name, size))
+            else:
+                items += [
+                    ImportItem(path, f"{file.name} › {sheet}", "sheet", sheet) for sheet in sheets
+                ]
+        return items
+
+    @classmethod
+    def scan_files(
+        cls, paths: list[str], chosen_sheets: dict[str, list[str]] | None = None
+    ) -> tuple[dict[str, dict], list[str]]:
         """Find the tables in some files, without reading their rows.
 
+        chosen_sheets can name the sheets to use of an Excel file. Others are used whole.
         Returns where to read each table, by a name for it, and a message for
         every file that can't be used.
         """
         entries: dict[str, dict] = {}
         problems = []
+        chosen_sheets = chosen_sheets or {}
         files = [Path(path) for path in dict.fromkeys(paths)]
         stems = [file.stem.lower() for file in files]
         for file in files:
@@ -48,7 +72,10 @@ class Parser:
             except Exception as e:  # a damaged file can fail in any way
                 problems.append(cls.problem(file, e))
                 continue
+            chosen = chosen_sheets.get(str(file), sheets)
             for sheet in sheets:
+                if sheet not in chosen:
+                    continue
                 if sheet is None or (len(sheets) == 1 and len(files) > 1):
                     table = name
                 else:
@@ -69,12 +96,8 @@ class Parser:
             raise ValueError("this type of file is not supported")
         if file.suffix.lower() not in cls.EXCEL_EXTS:
             return [None]
-        try:
-            workbook = pd.ExcelFile(file)
-        except (ValueError, BadZipFile) as e:
-            raise ValueError("this is not a readable Excel file") from e
-        with workbook:
-            return workbook.sheet_names
+        with ExcelBook(file) as book:
+            return book.sheet_names
 
     @staticmethod
     def _unused(name: str, taken: dict) -> str:
@@ -90,12 +113,6 @@ class Parser:
         where = Path(path).name + (f" ({sheet})" if sheet else "")
         reason = str(error).strip().splitlines() or [type(error).__name__]
         return f"{where}: {reason[0]}"
-
-    # --- Files that DuckDB can't read by itself, which have to pass through memory ---
-
-    @staticmethod
-    def read_sheet(path: str, sheet: str) -> pd.DataFrame:
-        return pd.read_excel(path, sheet_name=sheet)
 
     @staticmethod
     def read_lines(path: str) -> pd.DataFrame:

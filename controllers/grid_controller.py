@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from dataclasses import replace
+from typing import Any
 
 import duckdb
 import pandas as pd
@@ -26,6 +27,9 @@ class GridController:
         self.databases = databases
         self.view = view
         self.on_history_changed: Callable[[], None] = lambda: None
+        # Runs something that may be slow and returns its result. The app puts in one that
+        # keeps the window responding meanwhile.
+        self.run_task: Callable[[Callable, str], Any] = lambda task, text: task()
 
         view.filter_requested.connect(self.filter_rows)
         view.sort_requested.connect(self.sort_rows)
@@ -49,8 +53,25 @@ class GridController:
         """Make the view visible after its content changed."""
         raise NotImplementedError
 
-    def _on_table_renamed(self):
-        """React to a column of a database table having a new name."""
+    def _on_table_changed(self):
+        """React to a table of the database having other columns or more rows."""
+
+    def load_all(self, content: GridContent | None) -> bool:
+        """Get every row of an Excel sheet of which only the first ones were read.
+
+        Returns False, after a report, if that fails.
+        """
+        name = content.sheet if content else None
+        if not self.work_space.is_pending(name):
+            return True
+        work_space = self.work_space
+        try:
+            self.run_task(lambda: work_space.load_sheets([name]), f"Loading all rows of {name}...")
+        except (OSError, ValueError, duckdb.Error) as e:
+            self.report_error(f"Could not load {name}", e)
+            return False
+        self._on_table_changed()
+        return True
 
     # --- Showing content ---
 
@@ -89,6 +110,8 @@ class GridController:
         """
         if self.state.content is None:
             return pd.DataFrame()
+        if not self.load_all(self.state.content):
+            return None
         try:
             return self.work_space.read_all(self.state.content, limit)
         except (FilterError, duckdb.Error) as e:
@@ -99,7 +122,7 @@ class GridController:
 
     def filter_rows(self, where: str):
         content = self.state.content
-        if content is None:
+        if content is None or (where and not self.load_all(content)):
             return
         if self.show(replace(content, where=where, page=0)):
             count = self.view.model.page.total_rows
@@ -109,7 +132,7 @@ class GridController:
     def sort_rows(self, column: int):
         """Sort up, then down, then not at all."""
         content = self.state.content
-        if content is None:
+        if content is None or not self.load_all(content):
             return
         if content.order_by != column:
             sorting = {"order_by": column, "descending": False}
@@ -120,14 +143,18 @@ class GridController:
         self.show(replace(content, page=0, **sorting))
 
     def go_to_page(self, page: int):
-        if self.state.content is not None:
-            self.show(replace(self.state.content, page=page))
+        content, shown = self.state.content, self.view.model.page
+        if content is None or (page > 0 and not self.load_all(content)):
+            return
+        if shown.is_preview and len(shown.rows) < self.databases.page_rows:
+            page = 0  # the preview had fewer rows than a page, so the rest of it comes first
+        self.show(replace(content, page=page))
 
     # --- Editing ---
 
     def edit_cell(self, row_id: int, column: int, text: str):
         content = self.state.content
-        if content is None:
+        if content is None or not self.load_all(content):
             return
         try:
             step = self.work_space.edit_cell(content, row_id, column, text or None)
@@ -141,13 +168,13 @@ class GridController:
 
     def rename_column(self, column: int, new_name: str):
         content = self.state.content
-        if content is None:
+        if content is None or not self.load_all(content):
             return
         old_name = self.view.model.column_names()[column]
 
         def rename(name: str):
             self.work_space.rename_column(content, column, name)
-            self._show_after_rename(content)
+            self._show_after_change(content)
 
         try:
             rename(new_name)
@@ -163,11 +190,11 @@ class GridController:
         )
         self.log.info(f'Renamed column "{old_name}" → "{new_name}"')
 
-    def _show_after_rename(self, content: GridContent):
+    def _show_after_change(self, content: GridContent):
         if not self.show(content):
             self.show(replace(content, where=""))  # the filter uses the old name
         if content.sheet is not None:
-            self._on_table_renamed()
+            self._on_table_changed()
 
     # --- Undo and redo ---
 
@@ -184,7 +211,7 @@ class GridController:
             return
         try:
             move()
-        except (duckdb.Error, ValueError, LookupError) as e:
+        except (OSError, duckdb.Error, ValueError, LookupError) as e:
             self.report_error("That can't be undone or redone", e)
         else:
             self.log.info(f"{verb} {label}")

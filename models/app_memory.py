@@ -1,5 +1,6 @@
 import os
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 
 from models.settings import AppSettings
@@ -16,6 +17,7 @@ class AppMemory:
     def __init__(self, path: Path | None = None):
         self.path = path or Path.home() / ".easyprep" / "memory.json"
         self.recent_files: list[str] = []
+        self._opened: dict[str, str] = {}  # recent file -> when it was opened last
         self.theme = self.DEFAULT_THEME
         self.settings = AppSettings()
         self.load()
@@ -29,6 +31,10 @@ class AppMemory:
         recent = recent if isinstance(recent, list) else []
         self.recent_files = [p for p in recent if isinstance(p, str)][: self.MAX_RECENT]
 
+        opened = data.get("recent_times")
+        opened = opened if isinstance(opened, dict) else {}
+        self._opened = {p: opened[p] for p in self.recent_files if isinstance(opened.get(p), str)}
+
         theme = data.get("theme")
         self.theme = theme if theme in self.THEMES else self.DEFAULT_THEME
         self.settings = AppSettings.from_saved(data.get("settings"))
@@ -37,6 +43,8 @@ class AppMemory:
         """Write the state to disk. Returns False if the disk refused it."""
         data = {
             "recent_files": self.recent_files,
+            # Apart from the list, so older versions of the app can still read that
+            "recent_times": {p: t for p, t in self._opened.items() if p in self.recent_files},
             "theme": self.theme,
             "settings": asdict(self.settings),
         }
@@ -48,6 +56,7 @@ class AppMemory:
         """Put a path at the top of the list, without repeating it."""
         full_path = os.path.abspath(path)
         self.recent_files = [full_path, *self._without(full_path)][: self.MAX_RECENT]
+        self._opened[full_path] = datetime.now().isoformat(timespec="seconds")
         self.save()
 
     def remove_recent_file(self, path: str | Path):
@@ -56,6 +65,13 @@ class AppMemory:
 
     def get_last_file(self) -> str | None:
         return self.recent_files[0] if self.recent_files else None
+
+    def last_opened(self, path: str) -> datetime | None:
+        """When a recent file was opened last, if that was remembered."""
+        try:
+            return datetime.fromisoformat(self._opened[path])
+        except (KeyError, ValueError):
+            return None
 
     def _without(self, path: str | Path) -> list[str]:
         key = self._key(path)

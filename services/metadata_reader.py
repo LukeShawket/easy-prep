@@ -59,9 +59,12 @@ class MetadataReader:
     """Describes a database or one of its tables, as a DataFrame to display."""
 
     @staticmethod
-    def database_info(db: DuckDBPyConnection, database: str) -> pd.DataFrame:
+    def database_info(db: DuckDBPyConnection, database: str, listed: int = 0) -> pd.DataFrame:
+        """`listed` is how many Excel sheets aren't in the database yet."""
         values = db.execute(_DATABASE_SQL, [database]).fetchall()[0]
         rows = [("Name", database), *zip(_DATABASE_LABELS, values)]
+        if listed:
+            rows.append(("Excel sheets loaded on first use", listed))
         return pd.DataFrame(
             [(label, _display(value)) for label, value in rows], columns=["Property", "Value"]
         )

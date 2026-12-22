@@ -5,13 +5,15 @@ from PyQt6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QTableView,
     QVBoxLayout,
     QWidget,
 )
 
 from models.grid import GridContent, GridPage
-from views.icons import IconButton
+from services.table_changer import COLUMN_TYPES
+from views.icons import IconButton, themed_icon
 from views.name_dialog import NameDialog
 from views.table_model import GridTableModel
 
@@ -25,9 +27,18 @@ class DataTableView(QWidget):
     column_rename_requested = pyqtSignal(int, str)  # column, new name
     undo_requested = pyqtSignal()
     redo_requested = pyqtSignal()
+    # From the menu of a table of the database
+    type_change_requested = pyqtSignal(int, str)  # column, id of a ColumnType
+    column_drop_requested = pyqtSignal(int)
+    rows_drop_requested = pyqtSignal(list)  # row ids
+    # From the menu of a result
+    export_requested = pyqtSignal()
+    print_requested = pyqtSignal()
+    reload_requested = pyqtSignal()
 
-    def __init__(self, parent=None):
+    def __init__(self, for_results: bool = False, parent=None):
         super().__init__(parent)
+        self._for_results = for_results
         self.model = GridTableModel()
 
         layout = QVBoxLayout(self)
@@ -83,9 +94,17 @@ class DataTableView(QWidget):
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setDefaultSectionSize(140)
         header.setSectionsClickable(True)
-        header.setToolTip("Click to sort, double-click to rename")
+        header.setToolTip("Click to sort, double-click to rename, right-click for more")
         header.sectionClicked.connect(self.sort_requested)
         header.sectionDoubleClicked.connect(self._on_header_double_clicked)
+
+        for area, show_menu in (
+            (self.table, self._show_cell_menu),
+            (header, self._show_column_menu),
+            (self.table.verticalHeader(), self._show_row_menu),
+        ):
+            area.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            area.customContextMenuRequested.connect(show_menu)
         return self.table
 
     def _build_footer(self) -> QHBoxLayout:
@@ -136,16 +155,104 @@ class DataTableView(QWidget):
         self.filter_input.clear()
         self._request_filter()
 
+    # --- Menus ---
+
+    def _show_cell_menu(self, position):
+        index = self.table.indexAt(position)
+        menu = QMenu(self)
+        if self._for_results:
+            self._add_result_actions(menu)
+        elif index.isValid() and self.model.page.can_edit:
+            selection = self.table.selectionModel()
+            rows = {index.row()}
+            if selection.isSelected(index):
+                rows = {selected.row() for selected in selection.selectedIndexes()}
+            self._add_row_actions(menu, rows)
+            menu.addSeparator()
+            self._add_column_actions(menu, index.column())
+        self._open_menu(menu, self.table.viewport().mapToGlobal(position))
+
+    def _show_column_menu(self, position):
+        header = self.table.horizontalHeader()
+        column = header.logicalIndexAt(position)
+        menu = QMenu(self)
+        if self._for_results:
+            self._add_result_actions(menu)
+        elif column >= 0 and self.model.page.can_edit:
+            self._add_column_actions(menu, column)
+        self._open_menu(menu, header.mapToGlobal(position))
+
+    def _show_row_menu(self, position):
+        header = self.table.verticalHeader()
+        row = header.logicalIndexAt(position)
+        menu = QMenu(self)
+        if self._for_results:
+            self._add_result_actions(menu)
+        elif row >= 0 and self.model.page.can_edit:
+            selected = {index.row() for index in self.table.selectionModel().selectedRows()}
+            self._add_row_actions(menu, selected if row in selected else {row})
+        self._open_menu(menu, header.mapToGlobal(position))
+
+    @staticmethod
+    def _open_menu(menu: QMenu, position):
+        if not menu.isEmpty():
+            menu.exec(position)
+        menu.deleteLater()
+
+    def _add_result_actions(self, menu: QMenu):
+        if not len(self.model.page.rows.columns):
+            return
+        menu.addAction(
+            themed_icon("file-output"), "Export...", lambda: self.export_requested.emit()
+        )
+        menu.addAction(themed_icon("printer"), "Print...", lambda: self.print_requested.emit())
+        menu.addSeparator()
+        menu.addAction(themed_icon("refresh-cw"), "Reload", lambda: self.reload_requested.emit())
+
+    def _add_column_actions(self, menu: QMenu, column: int):
+        name = self.model.column_names()[column]
+        short = name if len(name) <= 30 else f"{name[:29]}…"
+        short = short.replace("&", "&&")
+        types = menu.addMenu(themed_icon("columns-3"), f'Change Type of "{short}"')
+        for column_type in COLUMN_TYPES:
+            types.addAction(
+                column_type.label,
+                lambda type_id=column_type.id: self.type_change_requested.emit(column, type_id),
+            )
+        menu.addAction(
+            themed_icon("trash-2", "error"),
+            f'Drop Column "{short}"',
+            lambda: self.column_drop_requested.emit(column),
+        )
+
+    def _add_row_actions(self, menu: QMenu, rows: set[int]):
+        row_ids = [self.model.page.row_ids[row] for row in sorted(rows)]
+        menu.addAction(
+            themed_icon("trash-2", "error"),
+            "Drop Row" if len(rows) == 1 else f"Drop {len(rows)} Rows",
+            lambda: self.rows_drop_requested.emit(row_ids),
+        )
+
     # --- Internals ---
 
     def _update_footer(self, content: GridContent | None, page: GridPage):
         count = len(page.rows.index)
         shown = f"{page.first_row + 1:,}–{page.first_row + count:,} of " if count else ""
         matching = "matching " if content and content.where else ""
+        total = f"{page.total_rows:,}"
+        pages = f"Page {page.page + 1:,} of {page.page_count:,}"
+        if page.is_preview:  # nobody has counted the rows yet
+            shown = f"First {count:,} of " if page.is_estimate else "First "
+            total = f"about {total}" if page.is_estimate else total
+            pages = "Preview"
         self.rows_label.setText(
-            f"{shown}{page.total_rows:,} {matching}rows × {len(page.rows.columns)} columns"
+            f"{shown}{total} {matching}rows × {len(page.rows.columns)} columns"
         )
-        self.page_label.setText(f"Page {page.page + 1:,} of {page.page_count:,}")
+        self.page_label.setText(pages)
+        self.page_label.setToolTip(
+            "The rest of this Excel sheet is loaded when you need it, such as for the next page, "
+            "a filter or a query" if page.is_preview else ""
+        )
         self.btn_previous.setEnabled(page.page > 0)
         self.btn_next.setEnabled(page.page < page.page_count - 1)
 

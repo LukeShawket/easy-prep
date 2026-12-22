@@ -2,7 +2,7 @@ from collections import defaultdict
 
 from duckdb import DuckDBPyConnection
 
-from models.catalog import CatalogNode, Relation
+from models.catalog import CatalogNode, ListedTable, Relation
 
 _TABLES_SQL = (
     "SELECT database_name, schema_name, table_name, sql "
@@ -28,18 +28,36 @@ class CatalogReader:
     """Reads the tables and views of a database as CatalogNode folders."""
 
     @classmethod
-    def read(cls, db: DuckDBPyConnection, database: str) -> list[CatalogNode]:
+    def read(
+        cls, db: DuckDBPyConnection, database: str, listed: list[ListedTable] | None = None
+    ) -> list[CatalogNode]:
+        """`listed` are Excel sheets that aren't in the database yet."""
         columns = cls._read_columns(db)
         tables = cls._read_relations(db, "table", _TABLES_SQL, database, columns)
         views = cls._read_relations(db, "view", _VIEWS_SQL, database, columns)
         for table in tables:
             count = db.execute(f"SELECT COUNT(*) FROM {table.relation.sql_ref}").fetchall()[0][0]
             table.children.insert(0, CatalogNode("rows", "Rows", detail=f"{count:,}"))
+        tables += [cls._listed_node(table) for table in listed or ()]
+        tables.sort(key=lambda table: table.relation.name)
 
         return [
             CatalogNode("folder", "Tables", detail=str(len(tables)), expanded=True, children=tables),
             CatalogNode("folder", "Views", detail=str(len(views)), children=views),
         ]
+
+    @staticmethod
+    def _listed_node(table: ListedTable) -> CatalogNode:
+        count = "not counted yet" if table.row_estimate is None else f"about {table.row_estimate:,}"
+        return CatalogNode(
+            kind="table",
+            name=table.relation.name,
+            relation=table.relation,
+            children=[
+                CatalogNode("rows", "Rows", detail=count),
+                *(CatalogNode("column", name) for name in table.columns),
+            ],
+        )
 
     @staticmethod
     def _read_relations(db, kind, query, database, columns) -> list[CatalogNode]:

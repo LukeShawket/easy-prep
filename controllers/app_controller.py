@@ -1,9 +1,14 @@
+import inspect
 import re
+from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
+from time import perf_counter
+from typing import Any
 
 import duckdb
 import pandas as pd
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QEventLoop, Qt
 from PyQt6.QtWidgets import QFileDialog
 
 from controllers.data_controller import DataController
@@ -13,8 +18,11 @@ from controllers.result_controller import ResultController
 from models.catalog import DatabaseNode, Relation
 from models.completion import SchemaSnapshot
 from models.export_request import ExportRequest
+from models.import_item import ImportItem
 from models.log import LogModel
+from models.run_log import FAILED, SUCCESS, RunEntry
 from models.settings import AppSettings
+from models.sql_script import SqlScript
 from models.workspace import WorkSpace
 from services.catalog_reader import CatalogReader
 from services.database_files import DatabaseFiles
@@ -24,13 +32,14 @@ from services.print_html import PrintHtml
 from services.schema_reader import SchemaReader
 from services.sql_completer import SQLCompleter
 from services.sql_errors import short_error
-from services.sql_executor import SQLExecutor
+from services.sql_executor import SQLExecutor, SQLOutcome
 from services.plugin_loader import load_plugins
 from services.plugin_schema import PluginSchema
+from services.when import when_text
 from views.add_sheet_dialog import AddSheetDialog
 from views.confirm_dialog import ConfirmDialog
 from views.export_dialog import ExportDialog
-from views.folder_files_dialog import FolderFilesDialog
+from views.import_dialog import ImportDialog
 from views.message_dialog import MessageDialog
 from views.name_dialog import NameDialog
 from views.print_dialog import PrintDialog
@@ -93,6 +102,8 @@ class AppController:
         tb.btn_back.clicked.connect(self.go_to_workspace)
         tb.act_open_file.triggered.connect(self.open_file_dialog)
         tb.act_open_folder.triggered.connect(self.open_folder_dialog)
+        tb.act_new_temp.triggered.connect(self.open_temp_database)
+        tb.act_new_database.triggered.connect(self.create_database)
         tb.btn_recent.clicked.connect(self.open_recent)
         tb.act_import_files.triggered.connect(self.import_into_current_db)
         tb.act_import_folder.triggered.connect(self.import_folder_into_current_db)
@@ -106,9 +117,6 @@ class AppController:
         # Home page
         home.open_file_requested.connect(self.open_file_dialog)
         home.open_folder_requested.connect(self.open_folder_dialog)
-        home.temp_requested.connect(self.open_temp_database)
-        home.create_requested.connect(self.create_database)
-        home.settings_requested.connect(self.open_settings)
         home.recent_selected.connect(self.open_recent_path)
 
         # Dashboard
@@ -129,23 +137,33 @@ class AppController:
         dash.btn_run.clicked.connect(self.run_current_view)
         dash.btn_clear.clicked.connect(self.clear_current_view)
         dash.btn_format_sql.clicked.connect(dash.sql_editor.format_sql)
+        dash.btn_load_sql.clicked.connect(self.load_sql_file)
         dash.btn_save_sql.clicked.connect(self.save_sql_file)
         dash.btn_save.clicked.connect(self.open_save_sheet_dialog)
         dash.undo_requested.connect(self.undo)
         dash.redo_requested.connect(self.redo)
         dash.center_stack.currentChanged.connect(self.sync_undo_buttons)
-        dash.sql_editor.editor.undoAvailable.connect(self.sync_undo_buttons)
-        dash.sql_editor.editor.redoAvailable.connect(self.sync_undo_buttons)
+        dash.sql_editor.undo_changed.connect(self.sync_undo_buttons)
         for grid in (self.data, self.sql_result, self.tool_result):
             grid.on_history_changed = self.sync_undo_buttons
+            grid.run_task = self.run_and_wait
+        for result in (self.sql_result, self.tool_result):
+            result.view.export_requested.connect(self.open_export_dialog)
+            result.view.print_requested.connect(self.open_print_dialog)
+            result.view.reload_requested.connect(result.reload)
         self.sync_undo_buttons()
         dash.sql_editor.completion_requested.connect(self.suggest_sql)
         dash.sql_editor.run_requested.connect(self.run_sql_query)
 
     # --- Navigation & Open ---
 
+    def _show_recent(self):
+        self.win.home_page.show_recent(
+            [(path, when_text(self.memory.last_opened(path))) for path in self.memory.recent_files]
+        )
+
     def go_home(self):
-        self.win.home_page.show_recent(self.memory.recent_files)
+        self._show_recent()
         self.win.stack.setCurrentIndex(0)
         self.win.title_bar.set_workspace_mode(False, can_go_back=self.work_space.db is not None)
 
@@ -167,7 +185,7 @@ class AppController:
         """Open something from the recent list, or drop it from there if it is gone."""
         if not Path(path).exists():
             self.memory.remove_recent_file(path)
-            self.win.home_page.show_recent(self.memory.recent_files)
+            self._show_recent()
             MessageDialog.show_message(
                 self.win,
                 "File Not Found",
@@ -180,6 +198,7 @@ class AppController:
         if key is None:
             self.parse_file(path)
         else:  # still open, with any changes the user made
+            self.memory.add_recent_file(path)
             self.select_database(key)
             self.go_to_workspace()
 
@@ -251,9 +270,10 @@ class AppController:
 
     def open_files(self, sources: list[str]):
         """Load data files, and what the user picks from folders, into a new database."""
-        paths = self._pick_files(sources)
-        if not paths:
+        items = self._pick_items(sources)
+        if not items:
             return
+        paths, sheets = self._paths_and_sheets(items)
         work_space = self._opening = WorkSpace()
         name = self.databases.unused_name(WorkSpace.DEFAULT_DB_NAME)
 
@@ -268,15 +288,18 @@ class AppController:
 
         what = Path(sources[0]).name if len(sources) == 1 else f"{len(paths)} files"
         self._run_alone(
-            lambda: work_space.load_from_source(sources[0], paths, name),
+            lambda: work_space.load_from_source(sources[0], paths, name, sheets),
             on_loaded,
             lambda error: work_space.cleanup(),
             f"Loading {what}...",
         )
 
-    def _pick_files(self, sources: list[str]) -> list[str]:
-        """The files to import, asking which ones for every folder. Empty if cancelled."""
-        paths = []
+    def _pick_items(self, sources: list[str]) -> list[ImportItem]:
+        """What to import. Asks which files and sheets if there are several, or for a folder.
+
+        Empty if there is nothing, or the user cancelled.
+        """
+        paths, has_folder = [], False
         for source in sources:
             folder = Path(source)
             if not folder.is_dir():
@@ -296,12 +319,33 @@ class AppController:
                     f'"{name}" has no CSV, Excel, Parquet, JSON or text files directly inside it.',
                 )
                 continue
-            dialog = FolderFilesDialog(name, files, parent=self.win)
+            has_folder = True
+            paths.extend(file.path for file in files)
+        if not paths:
+            return []
+
+        try:
+            items = self.run_and_wait(lambda: Parser.list_items(paths), "Looking into the files...")
+        except (OSError, ValueError, duckdb.Error) as e:
+            self.log.error(f"Could not read the files: {e}", e)
+            return []
+        if has_folder or len(items) > 1:
+            title = Path(sources[0]).name if len(sources) == 1 else f"{len(paths)} files"
+            dialog = ImportDialog(title or sources[0], items, parent=self.win)
             if not dialog.exec():
                 return []
-            paths.extend(dialog.paths())
-        self.databases.protect(paths)
-        return paths
+            items = dialog.items()
+        self.databases.protect([item.path for item in items])
+        return items
+
+    @staticmethod
+    def _paths_and_sheets(items: list[ImportItem]) -> tuple[list[str], dict[str, list[str]]]:
+        """The files of the items, and the chosen sheets of those that have several."""
+        sheets: dict[str, list[str]] = {}
+        for item in items:
+            if item.sheet is not None:
+                sheets.setdefault(str(Path(item.path)), []).append(item.sheet)
+        return list(dict.fromkeys(item.path for item in items)), sheets
 
     def _report_problems(self, problems: list[str]):
         """Tell the user which files could not be imported."""
@@ -342,6 +386,34 @@ class AppController:
         if not done.wait(self.QUICK_SECONDS):  # else the window would only flicker
             self.win.set_locked(True)
 
+    def run_and_wait(self, task: Callable[[], Any], text: str) -> Any:
+        """Run a task that may be slow, and return its result or raise its exception.
+
+        It runs in the background with the window locked, like _run_alone(), but the
+        caller goes on only after it. Meant for a step in the middle of something.
+        """
+        if self._is_busy:
+            raise ValueError("another task is still running")
+        loop, results, errors = QEventLoop(), [], []
+        self._is_busy = True
+        self.log.start_task(text)
+        done = self.worker.run(
+            task,
+            lambda result: (results.append(result), loop.quit()),
+            lambda error: (errors.append(error), loop.quit()),
+        )
+        if not done.wait(self.QUICK_SECONDS):
+            self.win.set_locked(True)
+        loop.exec()
+        if self._is_closed or not (results or errors):
+            raise InterruptedError("the app is closing")
+        self._is_busy = False
+        self.win.set_locked(False)
+        self.log.end_task()
+        if errors:
+            raise errors[0]
+        return results[0]
+
     def close(self):
         """Stop everything and close the databases, because the window is closing."""
         self._is_closed = True
@@ -361,7 +433,7 @@ class AppController:
         """
         if sources is None:
             sources = [work_space.source_path] if work_space.source_path else []
-        self._keep_sql_text()
+        self._keep_scripts()
         self.databases.add(work_space)
         self.win.title_bar.hide_recent()
         for source in reversed(sources):
@@ -373,7 +445,9 @@ class AppController:
     def _show_workspace(self):
         """Bring the active database on screen."""
         work_space = self.work_space
-        self.win.dashboard_page.sql_editor.switch_text(work_space.sql_text)
+        self.win.dashboard_page.sql_editor.set_scripts(
+            work_space.scripts, work_space.active_script
+        )
         self.data.show(work_space.data.content)
         self.sql_result.restore()
         self.tool_result.restore()
@@ -390,16 +464,18 @@ class AppController:
     def select_database(self, key: int):
         dash = self.win.dashboard_page
         in_editor = dash.is_sql_view()
-        self._keep_sql_text()
+        self._keep_scripts()
         self.databases.select(key)
         self._show_workspace()
         if in_editor:
             is_empty = not dash.sql_editor.get_sql()
             dash.show_sql_editor(self._current_table_ref() if is_empty else None)
 
-    def _keep_sql_text(self):
-        """Remember the query with its database, before another one becomes active."""
-        self.work_space.sql_text = self.win.dashboard_page.sql_editor.text()
+    def _keep_scripts(self):
+        """Remember the SQL tabs with their database, before another one becomes active."""
+        editor = self.win.dashboard_page.sql_editor
+        self.work_space.scripts = editor.scripts()
+        self.work_space.active_script = editor.current_index
 
     def rename_database(self):
         work_space = self.work_space
@@ -433,12 +509,7 @@ class AppController:
         self.log.info(f"Database renamed to {work_space.db_name}")
 
     def open_temp_database(self):
-        """Go to an empty temporary database, which needs no file and no name."""
-        key = self.databases.find_blank()
-        if key is not None:
-            self.select_database(key)
-            self.go_to_workspace()
-            return
+        """Start a new, empty temporary database, which needs no file and no name."""
         work_space = WorkSpace()
         try:
             work_space.create_temporary(self.databases.unused_name(WorkSpace.DEFAULT_DB_NAME))
@@ -503,7 +574,7 @@ class AppController:
         self.memory.remove_recent_file(path)
         self.databases.remove(key)
         if self.work_space.db is None:
-            self.win.dashboard_page.sql_editor.switch_text("")
+            self.win.dashboard_page.sql_editor.set_scripts([], 0)
             self.go_home()
         elif was_active:
             self._show_workspace()
@@ -596,9 +667,10 @@ class AppController:
         if work_space.db is None:
             self.log.warning("Open a database or workspace before importing.")
             return
-        paths = self._pick_files(sources)
-        if not paths:
+        items = self._pick_items(sources)
+        if not items:
             return
+        paths, sheets = self._paths_and_sheets(items)
 
         def on_loaded(result):
             added, problems = result
@@ -607,7 +679,7 @@ class AppController:
             self._report_problems(problems)
 
         self._run_alone(
-            lambda: work_space.import_files(paths),
+            lambda: work_space.import_files(paths, sheets),
             on_loaded,
             lambda error: self._show_import(),
             f"Importing {len(paths)} file(s)...",
@@ -626,7 +698,9 @@ class AppController:
         panel = self.win.dashboard_page.db_panel
         try:
             panel.set_catalog(self._read_databases())
-            self._schema = SchemaReader.read(self.work_space.db, self.work_space.db_name)
+            self._schema = SchemaReader.read(
+                self.work_space.db, self.work_space.db_name, self.work_space.listed_tables()
+            )
         except duckdb.Error as e:
             self.log.error(f"Could not read the database: {short_error(e)}", e)
             return
@@ -647,7 +721,9 @@ class AppController:
                 path=str(work_space.source_path or "Not saved yet"),
             )
             if is_active:
-                node.children = CatalogReader.read(work_space.db, work_space.db_name)
+                node.children = CatalogReader.read(
+                    work_space.db, work_space.db_name, work_space.listed_tables()
+                )
             nodes.append(node)
         return nodes
 
@@ -764,56 +840,177 @@ class AppController:
         if not dash.process_view.check_required():
             self.log.warning("Fill in the required fields first.")
             return
-        PluginSchema.pass_values(plugin, dash.process_view.values())
-        df_full = self.work_space.get_table_df(self.work_space.current_sheet_name, limit=None)
+        self._run_plugin(plugin, dash.process_view.values(), self.work_space.current_sheet_name)
+
+    def _run_plugin(self, plugin, values: dict[Any, Any], sheet: str):
+        """Run a tool on a table and show what it returns, or else only the log."""
+        work_space = self.work_space
+        if sheet not in work_space.entries:
+            self.log.warning(f'The table "{sheet}" is no longer there.')
+            return
+        needed = work_space.pending_names() if self._uses_database(plugin) else [sheet]
+        if any(work_space.is_pending(name) for name in needed):
+            try:
+                self.run_and_wait(lambda: work_space.load_sheets(needed), "Loading Excel rows...")
+            except (OSError, ValueError, duckdb.Error) as e:
+                self.log.error(f"Could not load the Excel rows: {short_error(e)}", e)
+                return
+            self.data.show_loaded()
+            self.refresh_catalog()
+
+        time, start = datetime.now(), perf_counter()
+        checked = 0
+
+        def finish(status: str, message: str, rows: str = ""):
+            self.tool_result.log_run(
+                RunEntry(status, perf_counter() - start, message, rows, time)
+            )
+
         try:
-            df = plugin.start_app(df=df_full, db=self.work_space.db)
+            PluginSchema.pass_values(plugin, values)
+            df_full = work_space.get_table_df(sheet)
+            checked = len(df_full)
+            df = plugin.start_app(df=df_full, db=work_space.db)
         except Exception as e:  # a plugin can fail in any way
+            finish(FAILED, f"{plugin.b_name} failed: {e}", f"{checked:,} checked")
+            self.tool_result.show_log_only()
             self.log.error(f"{plugin.b_name} failed: {e}", e)
             return
         if not isinstance(df, pd.DataFrame):
-            self.log.error(f"{plugin.b_name} returned no table.")
+            finish(SUCCESS, f"{plugin.b_name} returned no table", f"{checked:,} checked")
+            self.tool_result.show_log_only()
+            self.log.warning(f"{plugin.b_name} returned no table.")
             return
-        self.tool_result.show_result(self._result_title(plugin), df)
+        finish(SUCCESS, f"Ran {plugin.b_name} on {sheet}: {len(df):,} rows", f"{checked:,} checked")
+        self.tool_result.show_result(
+            self._result_title(plugin), df, rerun=lambda: self._run_plugin(plugin, values, sheet)
+        )
         self.log.info(f"Ran {plugin.b_name} — {len(df):,} rows")
+
+    @staticmethod
+    def _uses_database(plugin) -> bool:
+        """Whether a tool may read other tables than the one it is given."""
+        try:
+            source = inspect.getsource(type(plugin))
+        except (OSError, TypeError):
+            return True
+        return len(re.findall(r"\bdb\b", source)) > 1  # once is only the argument's name
 
     def run_sql_query(self, sql: str):
         if self._is_busy:
             return
-        db, db_name = self.work_space.db, self.work_space.db_name
+        work_space = self.work_space
+        db, db_name = work_space.db, work_space.db_name
+        listed = work_space.pending_names_in(sql)  # Excel sheets whose rows are needed now
+        time = datetime.now()
+        seconds = [0.0]
+
+        def run() -> SQLOutcome:
+            work_space.load_sheets(listed)
+            start = perf_counter()
+            try:
+                return SQLExecutor.execute(db, sql)
+            finally:
+                seconds[0] = perf_counter() - start
+
+        def log_run(status: str, message: str, rows: str = ""):
+            self.sql_result.log_run(RunEntry(status, seconds[0], message, rows, time))
 
         def refresh():
             if not SQLExecutor.only_reads(sql):
                 # Even a failed script may have changed tables before it stopped
                 self.data.reload_changed_tables()
+            elif listed:
+                self.data.show_loaded()
             self.refresh_catalog()
 
-        def show_rows(df: pd.DataFrame):
-            self.sql_result.show_result("SQL result", df)
+        def show_outcome(outcome: SQLOutcome):
+            frame, affected = outcome.frame, outcome.affected
+            counts = []
+            if frame is not None:
+                counts.append(f"{len(frame):,} checked")
+            if affected is not None:
+                counts.append(f"{affected:,} affected")
+            what = "1 statement" if outcome.statements == 1 else f"{outcome.statements} statements"
+            if frame is not None:
+                message = f"{len(frame):,} rows returned"
+            elif affected is not None:
+                message = f"{affected:,} rows affected"
+            else:
+                message = "Done"
+            log_run(SUCCESS, f"{message} ({what}): {sql.strip()}", ", ".join(counts))
+            if frame is not None:
+                self.sql_result.show_result("SQL result", frame, rerun=lambda: self._rerun_sql(sql))
+            else:
+                self.sql_result.show_log_only()
             refresh()
-            self.log.info(f"SQL executed on {db_name} — {len(df):,} rows returned")
+            self.log.info(f"SQL executed on {db_name} — {message}")
+
+        def show_failure(error: Exception):
+            log_run(FAILED, short_error(error))
+            self.sql_result.show_log_only()
+            refresh()
 
         self._run_alone(
-            lambda: SQLExecutor.execute(db, sql),
-            show_rows,
-            lambda error: refresh(),
+            run,
+            show_outcome,
+            show_failure,
             f"Running the query on {db_name}...",
             failure_text="SQL error: ",
         )
+
+    def _rerun_sql(self, sql: str):
+        """Run the query of the result on screen again, asking first if it changes tables."""
+        if SQLExecutor.only_reads(sql) or ConfirmDialog.ask(
+            self.win,
+            "Reload Result",
+            "The query of this result also changes tables or settings. "
+            "Reloading runs all of it again.",
+            "Run Again",
+            "refresh-cw",
+        ):
+            self.run_sql_query(sql)
 
     def suggest_sql(self, sql: str, position: int, explicit: bool):
         completion = SQLCompleter.suggest(sql, position, self._schema, explicit)
         self.win.dashboard_page.sql_editor.show_completions(completion.items, completion.typed)
 
+    def load_sql_file(self):
+        """Open a .sql file in the editor, in a new tab if the open one has something in it."""
+        path, _ = QFileDialog.getOpenFileName(
+            self.win,
+            "Load SQL Script",
+            "",
+            "SQL Files (*.sql);;Text Files (*.txt);;All Files (*)",
+        )
+        if not path:
+            return
+        try:
+            data = Path(path).read_bytes()
+        except OSError as e:
+            self.log.error(f"Could not load the script: {e}", e)
+            return
+        try:
+            text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+        except UnicodeDecodeError:
+            text = data.decode("cp1252", errors="replace")
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        name = Path(path).name
+        self.win.dashboard_page.sql_editor.load_script(
+            SqlScript(name, text, path=path, saved_text=text)
+        )
+        self.log.info(f"Loaded {name}")
+
     def save_sql_file(self):
-        sql = self.win.dashboard_page.sql_editor.get_sql()
+        editor = self.win.dashboard_page.sql_editor
+        sql = editor.get_sql()
         if not sql:
             self.log.warning("Nothing to save — SQL editor is empty.")
             return
         path, _ = QFileDialog.getSaveFileName(
             self.win,
             "Save SQL Query",
-            "",
+            editor.script.path or "",
             "SQL Files (*.sql);;Text Files (*.txt);;All Files (*)",
         )
         if not path:
@@ -824,6 +1021,7 @@ class AppController:
         except (OSError, ValueError) as e:
             self.log.error(f"Could not save the query: {e}", e)
         else:
+            editor.mark_saved(path, Path(path).name)
             self.log.info(f"Saved query to {Path(path).name}")
 
     def _visible_grid(self) -> GridController:
@@ -925,7 +1123,7 @@ class AppController:
     def open_print_dialog(self):
         """Preview and print the rows on screen, or the SQL query if no results are open."""
         dash = self.win.dashboard_page
-        if dash.is_sql_view() and not dash.sql_page.is_open:
+        if dash.is_sql_view() and not (dash.sql_page.is_open and dash.sql_page.has_table):
             sql = dash.sql_editor.get_sql()
             if not sql:
                 self.log.warning("Nothing to print — SQL editor is empty.")

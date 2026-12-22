@@ -2,13 +2,16 @@ import re
 from pathlib import Path
 import duckdb
 import pandas as pd
-from models.catalog import Relation, quote_name
+from models.catalog import ListedTable, Relation, quote_name
 from models.grid import GridContent, GridPage, GridState
 from models.history import Step
+from models.sql_script import SqlScript
 from services.cell_editor import CellEditor
 from services.database_files import DatabaseFiles
+from services.excel_reader import ExcelBook
 from services.grid_reader import GridReader
 from services.parser import Parser
+from services.table_changer import TableBackups, TableChanger
 from services.table_importer import TableImporter
 
 
@@ -21,17 +24,26 @@ def _safe_table_name(name: str) -> str:
 
 class WorkSpace:
     DEFAULT_DB_NAME = "default_db"
+    PREVIEW_ROWS = 100  # read of an Excel sheet to show it
+    # SQL that can reach tables without naming them
+    _WHOLE_CATALOG = (
+        r"\b(show|summarize|pragma|database|query|query_table|information_schema|sqlite_master"
+        r"|pg_\w+|duckdb_\w+)\b"
+    )
 
     def __init__(self):
         self.db: duckdb.DuckDBPyConnection | None = None
         self.db_path: Path | None = None
         self.db_name = ""
-        self.sql_text = ""  # what the SQL editor holds while this database is active
+        # The tabs of the SQL editor while this database is active
+        self.scripts: list[SqlScript] = []
+        self.active_script = 0
         self._is_stopped = False
         self.is_temp: bool = True
         # The file or folder this was opened from, which is the database file if it has one
         self.source_path: Path | None = None
         self._temp_dir: Path | None = None
+        self._backups = TableBackups()
 
         self.entries: dict[str, dict] = {}
         self._clear_sheets()
@@ -46,6 +58,8 @@ class WorkSpace:
         self.sql_result = GridState()
         self.tool_result = GridState()
         self._moved_rows: dict[tuple[str, int], int] = {}  # (sheet, old row id) -> new id
+        # First rows of the open sheet, while it isn't loaded. Never kept for any other sheet.
+        self._preview: tuple[str, pd.DataFrame] | None = None
 
     def _reset_connection(self, db_path: Path, is_temp: bool):
         self.cleanup()
@@ -78,7 +92,11 @@ class WorkSpace:
             self._temp_dir = None
 
     def load_from_source(
-        self, source: str, paths: list[str], name: str = DEFAULT_DB_NAME
+        self,
+        source: str,
+        paths: list[str],
+        name: str = DEFAULT_DB_NAME,
+        chosen_sheets: dict[str, list[str]] | None = None,
     ) -> tuple[list[str], list[str]]:
         """Import files into a new temporary database. `source` is the file or folder opened.
 
@@ -86,19 +104,11 @@ class WorkSpace:
         """
         self._create_temp_db(name)
         self.source_path = Path(source)
-        return self.import_files(paths)
+        return self.import_files(paths, chosen_sheets)
 
     def create_temporary(self, name: str = DEFAULT_DB_NAME):
         """Start with an empty temporary database."""
         self._create_temp_db(name)
-
-    @property
-    def is_blank(self) -> bool:
-        """Whether this is a temporary database that nothing was put in yet."""
-        return self.is_temp and self.db is not None and not self._scalar(
-            "SELECT (SELECT COUNT(*) FROM duckdb_tables() WHERE NOT internal)"
-            " + (SELECT COUNT(*) FROM duckdb_views() WHERE NOT internal)"
-        )
 
     def create_database(self, db_path: str | Path):
         """Create an empty .duckdb file and switch to it."""
@@ -180,19 +190,27 @@ class WorkSpace:
         if self.entries:
             self.select_sheet(next(iter(self.entries)))
 
-    def import_files(self, paths: list[str]) -> tuple[list[str], list[str]]:
-        """Make a table of every file, and of every sheet of an Excel file.
+    def import_files(
+        self, paths: list[str], chosen_sheets: dict[str, list[str]] | None = None
+    ) -> tuple[list[str], list[str]]:
+        """Make a table of every file, and of every (chosen) sheet of an Excel file.
+
+        In a temporary database, Excel sheets are only listed: see load_sheets().
+        A database file has to hold its data by itself, so there they are copied now.
 
         Returns the names of the new tables, and a message for everything that
         could not be imported. One bad file doesn't stop the others.
         """
-        entries, problems = Parser.scan_files(paths)
-        added = []
+        entries, problems = Parser.scan_files(paths, chosen_sheets)
+        added, copies = [], {}
         for name, meta in entries.items():
             if self._is_stopped:
                 break
             try:
-                added.append(self._import_entry(name, meta))
+                if self.is_temp and meta["ext"] in Parser.EXCEL_EXTS:
+                    added.append(self._list_sheet(name, meta, copies))
+                else:
+                    added.append(self._import_entry(name, meta))
             except Exception as e:  # a damaged file can fail in any way
                 problems.append(Parser.problem(meta["path"], e, meta["sheet_name"]))
 
@@ -204,7 +222,12 @@ class WorkSpace:
     def _import_entry(self, name: str, meta: dict) -> str:
         """Copy one file or Excel sheet into a new table, and return the table's name."""
         table_name = self.unused_table_name(name)
-        TableImporter.create_table(self.db, table_name, meta)
+        self._create_table(table_name, meta)
+        return table_name
+
+    def _create_table(self, table_name: str, meta: dict):
+        source = {**meta, "is_stopped": lambda: self._is_stopped}
+        TableImporter.create_table(self.db, table_name, source)
         row_count, col_names = self._describe(quote_name(table_name))
         self.entries[table_name] = {
             **meta,
@@ -213,7 +236,104 @@ class WorkSpace:
             "cols": len(col_names),
             "columns": col_names,
         }
+
+    # --- Excel sheets that are read when they are needed ---
+
+    def _list_sheet(self, name: str, meta: dict, copies: dict[str, Path]) -> str:
+        """Make an Excel sheet available as a table, reading only the names of its columns."""
+        path = meta["path"]
+        with ExcelBook(path) as book:
+            sheet = book.sheet(meta["sheet_name"])
+            if sheet.is_empty:
+                raise ValueError("there is no data in it")
+            sheet.head(1)  # may be wider than the names
+            columns, row_count = sheet.names(), sheet.row_estimate
+        if path not in copies:  # the user may change or delete the file before it is needed
+            copies[path] = DatabaseFiles.copy_aside(Path(path), self._temp_dir)
+        table_name = self.unused_table_name(name)
+        self.entries[table_name] = {
+            **meta,
+            "copy": str(copies[path]),
+            "table_name": table_name,
+            "rows": row_count,  # None if the file doesn't say
+            "cols": len(columns),
+            "columns": columns,
+        }
         return table_name
+
+    def is_pending(self, name: str | None) -> bool:
+        """Whether a sheet is only listed, so its rows are not in the database yet."""
+        return "copy" in self.entries.get(name, {})
+
+    def pending_names(self) -> list[str]:
+        return [name for name in self.entries if self.is_pending(name)]
+
+    def listed_tables(self) -> list[ListedTable]:
+        return [
+            ListedTable(self.relation(name), tuple(meta["columns"]), meta["rows"])
+            for name, meta in self.entries.items()
+            if self.is_pending(name)
+        ]
+
+    def pending_names_in(self, sql: str) -> list[str]:
+        """The listed sheets that this SQL may read. Errs on the side of too many."""
+        if re.search(self._WHOLE_CATALOG, sql, re.IGNORECASE):
+            return self.pending_names()
+        text = sql.lower()
+        return [name for name in self.pending_names() if name.lower() in text]
+
+    def load_sheets(self, names: list[str]):
+        """Copy listed sheets into the database, so that every row of them can be used."""
+        for name in names:
+            if not self.is_pending(name):
+                continue
+            meta = dict(self.entries[name])
+            try:
+                self._create_table(name, meta)
+            except (duckdb.Error, InterruptedError):
+                raise
+            except Exception as e:  # a damaged file can fail in any way
+                raise ValueError(Parser.problem(meta["path"], e, meta["sheet_name"])) from e
+            copy = self.entries[name].pop("copy")
+            if self._preview is not None and self._preview[0] == name:
+                self._preview = None
+            if name == self.current_sheet_name:
+                self.current_columns = self.entries[name]["columns"]
+            self._delete_unused_copy(copy)
+
+    def _delete_unused_copy(self, copy: str):
+        if all(meta.get("copy") != copy for meta in self.entries.values()):
+            Path(copy).unlink(missing_ok=True)
+
+    def _read_preview(self, name: str) -> pd.DataFrame:
+        """The first rows of a listed sheet. Those of the sheet before it are let go."""
+        if self._preview is None or self._preview[0] != name:
+            self._preview = None
+            meta = self.entries[name]
+            with ExcelBook(meta["copy"]) as book:
+                frame = book.sheet(meta["sheet_name"]).head(self.PREVIEW_ROWS)
+            meta.update(columns=frame.columns.tolist(), cols=len(frame.columns))
+            if len(frame) < self.PREVIEW_ROWS:
+                meta["rows"] = len(frame)  # that was all of it
+            elif meta["rows"] is not None and meta["rows"] <= len(frame):
+                meta["rows"] = None  # the file states a size that can't be right
+            self._preview = (name, frame)
+        return self._preview[1]
+
+    def _preview_page(self, content: GridContent, size: int) -> GridPage:
+        name = content.sheet
+        frame = self._read_preview(name).head(size)
+        total = self.entries[name]["rows"]
+        is_all = total == len(frame)
+        return GridPage(
+            rows=frame,
+            row_ids=list(range(len(frame))),  # the same as in the table made from the sheet
+            total_rows=len(frame) if total is None else total,
+            page_count=1 if is_all else 2 if total is None else max(2, -(-total // size)),
+            can_edit=True,
+            is_preview=not is_all,
+            is_estimate=total is not None and total > self.PREVIEW_ROWS,
+        )
 
     def _describe(self, ref: str) -> tuple[int, list[str]]:
         """Row count and column names of a quoted table reference."""
@@ -245,6 +365,8 @@ class WorkSpace:
             name = f"{relation.schema}.{relation.name}"
         else:
             name = relation.name
+        if self.is_pending(name):
+            return name
 
         row_count, col_names = self._describe(relation.sql_ref)
         self.entries[name] = {
@@ -268,12 +390,19 @@ class WorkSpace:
             "WHERE database_name = current_database() AND NOT internal "
             "ORDER BY schema_name <> 'main', schema_name, table_name"
         ).fetchall()
-        return [Relation(*row) for row in rows]
+        listed = [self.relation(name) for name in self.pending_names()]
+        return sorted(
+            [*listed, *(Relation(*row) for row in rows)],
+            key=lambda table: (table.schema != "main", table.schema, table.name),
+        )
 
     def read_table(self, relation: Relation) -> pd.DataFrame:
+        if relation[:2] == (self.db_name, "main"):
+            self.load_sheets([relation.name])
         return self.db.execute(f"SELECT * FROM {relation.sql_ref}").df()
 
     def get_table_df(self, name: str, limit: int | None = None) -> pd.DataFrame:
+        self.load_sheets([name])
         sql = f"SELECT * FROM {self.table_ref(name)}"
         if limit is not None:
             sql += f" LIMIT {int(limit)}"
@@ -281,21 +410,31 @@ class WorkSpace:
 
     def select_sheet(self, name: str):
         """Make a table or view the open one."""
-        # Query first: if the table is gone, the open one stays as it was
-        row_count, columns = self._describe(self.table_ref(name))
-        self.entries[name].update(rows=row_count, cols=len(columns), columns=columns)
+        if self.is_pending(name):
+            self._read_preview(name)
+            columns = self.entries[name]["columns"]
+        else:
+            # Query first: if the table is gone, the open one stays as it was
+            row_count, columns = self._describe(self.table_ref(name))
+            self.entries[name].update(rows=row_count, cols=len(columns), columns=columns)
+            self._preview = None
         self.current_sheet_name = name
         self.current_columns = columns
         self.data.content = self.sheet_content(name)
 
     def drop_relation(self, relation: Relation, kind: str):
         """Delete a table or view from the database. `kind` is "table" or "view"."""
-        self.db.execute(f"DROP {'VIEW' if kind == 'view' else 'TABLE'} {relation.sql_ref}")
+        copies = [self.entries[name]["copy"] for name in self.pending_names()
+                  if self.relation(name) == relation]
+        if not copies:
+            self.db.execute(f"DROP {'VIEW' if kind == 'view' else 'TABLE'} {relation.sql_ref}")
         for name in [name for name in self.entries if self.relation(name) == relation]:
             if name == self.current_sheet_name:
                 self.close_sheet()
             else:
                 del self.entries[name]
+        for copy in copies:
+            self._delete_unused_copy(copy)
         self.sheet_count = len(self.entries)
 
     def close_sheet(self):
@@ -305,6 +444,7 @@ class WorkSpace:
         self.current_sheet_name = ""
         self.current_columns = []
         self.data.content = None
+        self._preview = None
 
     @staticmethod
     def sheet_content(name: str) -> GridContent:
@@ -313,11 +453,21 @@ class WorkSpace:
     # --- Rows of a table view ---
 
     def _content_ref(self, content: GridContent) -> str | None:
-        return self.table_ref(content.sheet) if content.sheet is not None else None
+        if content.sheet is None:
+            return None
+        self.load_sheets([content.sheet])
+        return self.table_ref(content.sheet)
 
     def read_page(self, content: GridContent, size: int) -> GridPage:
         """One page of a content, which is all that is read of a table to show it."""
+        if self.is_pending(content.sheet) and self.is_first_page(content):
+            return self._preview_page(content, size)
         return GridReader.read_page(self.db, content, self._content_ref(content), size)
+
+    @staticmethod
+    def is_first_page(content: GridContent) -> bool:
+        """Whether the first rows of the table are enough to show this."""
+        return not content.where.strip() and content.order_by is None and content.page == 0
 
     def read_all(self, content: GridContent, limit: int | None = None) -> pd.DataFrame:
         """Every row (or the first ones) of a content, filtered and sorted."""
@@ -337,6 +487,7 @@ class WorkSpace:
             write(new)
             return Step(label, undo=lambda: write(old, dtype), redo=lambda: write(new))
 
+        self.load_sheets([content.sheet])
         sheet, name = content.sheet, self.entries[content.sheet]["columns"][column]
 
         def read() -> str | None:
@@ -369,6 +520,95 @@ class WorkSpace:
         """Drop the data view's undo steps, after something changed the tables behind them."""
         self.data.history.clear()
         self._moved_rows.clear()
+        self._backups.clear()
+
+    # --- Changing columns and rows of a table ---
+
+    def can_undo_changes(self, sheet: str) -> bool:
+        """Whether the changes below can be undone. Tables with keys or other rules can't."""
+        self.load_sheets([sheet])
+        return TableChanger.is_plain(self.db, self.relation(sheet), self.db_name)
+
+    def count_misfits(self, sheet: str, column: int, type_id: str) -> tuple[int, str]:
+        """How many values would be lost by change_type(), and one of them."""
+        self.load_sheets([sheet])
+        name = self.entries[sheet]["columns"][column]
+        return TableChanger.count_misfits(
+            self.db, self.table_ref(sheet), name, TableChanger.column_type(type_id)
+        )
+
+    def change_type(self, sheet: str, column: int, type_id: str) -> Step | None:
+        """Convert a column. Values that don't fit the new type become empty."""
+        self.load_sheets([sheet])
+        name, new_type = self.entries[sheet]["columns"][column], TableChanger.column_type(type_id)
+        ref, quoted = self.table_ref(sheet), quote_name(name)
+        value = TableChanger.converted(name, new_type)
+        return self._change_table(
+            sheet,
+            f'changing the type of "{name}"',
+            f"SELECT * REPLACE (CAST({value} AS {new_type.sql}) AS {quoted}) FROM {ref}",
+            f"ALTER TABLE {ref} ALTER COLUMN {quoted} SET DATA TYPE {new_type.sql} USING {value}",
+        )
+
+    def drop_column(self, sheet: str, column: int) -> Step | None:
+        self.load_sheets([sheet])
+        columns = self.entries[sheet]["columns"]
+        if len(columns) == 1:
+            raise ValueError("a table needs at least one column")
+        ref, quoted = self.table_ref(sheet), quote_name(columns[column])
+        return self._change_table(
+            sheet,
+            f'dropping "{columns[column]}"',
+            f"SELECT * EXCLUDE ({quoted}) FROM {ref}",
+            f"ALTER TABLE {ref} DROP COLUMN {quoted}",
+        )
+
+    def drop_rows(self, sheet: str, row_ids: list[int]) -> Step | None:
+        self.load_sheets([sheet])
+        ref = self.table_ref(sheet)
+        ids = ", ".join(str(int(self._current_row_id(sheet, row_id))) for row_id in row_ids)
+        what = "a row" if len(row_ids) == 1 else f"{len(row_ids)} rows"
+        return self._change_table(
+            sheet,
+            f"dropping {what}",
+            f"SELECT * FROM {ref} WHERE rowid NOT IN ({ids})",
+            f"DELETE FROM {ref} WHERE rowid IN ({ids})",
+        )
+
+    def _change_table(self, sheet: str, label: str, select: str, in_place: str) -> Step | None:
+        """Write a table anew from a SELECT, which can be undone. Returns the undo step.
+
+        A table with keys or other rules is changed in place instead, without an undo step.
+        """
+        ref = self.table_ref(sheet)
+        if not self.can_undo_changes(sheet):
+            self.db.execute(in_place)
+            self.forget_data_history()
+            self._refresh_columns(sheet)
+            return None
+
+        # Writing a table numbers its rows from 0. Earlier steps know rows by their number,
+        # so they stay usable only if it was numbered like that already.
+        if not TableChanger.has_plain_row_ids(self.db, ref):
+            self.forget_data_history()
+        backup = self._backups.save(self.db, ref)
+
+        def change():
+            self.db.execute(f"CREATE OR REPLACE TABLE {ref} AS {select}")
+            self._refresh_columns(sheet)
+
+        def restore():
+            self._backups.restore(self.db, ref, backup)
+            self._refresh_columns(sheet)
+
+        change()
+        return Step(label, undo=restore, redo=change)
+
+    def _refresh_columns(self, sheet: str):
+        row_count, columns = self._describe(self.table_ref(sheet))
+        self.entries[sheet].update(rows=row_count, cols=len(columns), columns=columns)
+        if sheet == self.current_sheet_name:
+            self.current_columns = columns
 
     def _has_relation(self, name: str) -> bool:
         return name in self.entries or self._scalar(
@@ -415,6 +655,7 @@ class WorkSpace:
 
         If that fails, the database stays open as it was.
         """
+        self.load_sheets(self.pending_names())
         dest = DatabaseFiles.with_suffix(target_path)
         self._refuse_to_lose_session_objects()
 
@@ -458,11 +699,11 @@ class WorkSpace:
         if self.db is not None:
             try:
                 self.db.close()
-                print("Cleaned up DB")
             except Exception:
                 pass
             self.db = None
 
+        self._backups.clear()
         self._delete_temp_dir()
         self.db_path = None
 
@@ -472,9 +713,10 @@ class WorkSpace:
             names[column] = new_name
             content.frame.columns = names
             return
+        ref = self._content_ref(content)
         columns = self.entries[content.sheet]["columns"]
         self.db.execute(
-            f"ALTER TABLE {self._content_ref(content)} "
+            f"ALTER TABLE {ref} "
             f"RENAME COLUMN {quote_name(columns[column])} TO {quote_name(new_name)}"
         )
         columns[column] = new_name  # current_columns is this same list

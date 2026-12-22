@@ -14,7 +14,7 @@ from views.database_panel import DatabasePanel
 from views.icons import IconButton
 from views.result_split import ResultSplit
 from views.table_view import DataTableView
-from views.sql_editor_view import SQLEditor
+from views.sql_tabs import SqlTabs
 from views.process_view import ProcessView
 
 RUN_SQL_TIP = "Run the selected SQL, or the whole query if nothing is selected (Ctrl+Enter)"
@@ -65,6 +65,7 @@ class DashboardView(QWidget):
 
         # Contextual: SQL-only
         self.btn_format_sql = IconButton("text-align-start", "Put SQL keywords in capitals", "Format")
+        self.btn_load_sql = IconButton("folder-open", "Open a .sql file in the editor", "Load SQL")
         self.btn_save_sql = IconButton("file-code", "Save the query to a .sql file", "Save SQL")
 
         # Contextual: Plugin-only
@@ -85,6 +86,7 @@ class DashboardView(QWidget):
             self.btn_actions,
             self.btn_run,
             self.btn_format_sql,
+            self.btn_load_sql,
             self.btn_save_sql,
             self.btn_clear,
         ):
@@ -100,7 +102,7 @@ class DashboardView(QWidget):
         self.center_stack = QStackedWidget()
 
         self.table_view = DataTableView()
-        self.sql_editor = SQLEditor()
+        self.sql_editor = SqlTabs()
         self.process_view = ProcessView()
 
         # Results open inside these two views and never touch the data table
@@ -142,6 +144,7 @@ class DashboardView(QWidget):
         self.btn_run.setVisible(is_sql or is_plugin)
         self.btn_run.setToolTip(RUN_SQL_TIP if is_sql else RUN_TOOL_TIP)
         self.btn_format_sql.setVisible(is_sql)
+        self.btn_load_sql.setVisible(is_sql)
         self.btn_save_sql.setVisible(is_sql)
         self.btn_clear.setVisible(is_plugin)
 
