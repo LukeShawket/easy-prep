@@ -20,6 +20,7 @@ class AppMemory:
         self._opened: dict[str, str] = {}  # recent file -> when it was opened last
         self.theme = self.DEFAULT_THEME
         self.settings = AppSettings()
+        self.hidden_plugins: frozenset[str] = frozenset()  # names of files in apps/
         self.load()
 
     # --- Persistence ---
@@ -38,6 +39,9 @@ class AppMemory:
         theme = data.get("theme")
         self.theme = theme if theme in self.THEMES else self.DEFAULT_THEME
         self.settings = AppSettings.from_saved(data.get("settings"))
+        hidden = data.get("hidden_plugins")
+        hidden = hidden if isinstance(hidden, list) else []
+        self.hidden_plugins = frozenset(key for key in hidden if isinstance(key, str))
 
     def save(self) -> bool:
         """Write the state to disk. Returns False if the disk refused it."""
@@ -47,6 +51,7 @@ class AppMemory:
             "recent_times": {p: t for p, t in self._opened.items() if p in self.recent_files},
             "theme": self.theme,
             "settings": asdict(self.settings),
+            "hidden_plugins": sorted(self.hidden_plugins),
         }
         return JsonStore.write(self.path, data)
 
@@ -91,6 +96,12 @@ class AppMemory:
         if theme not in self.THEMES:
             raise ValueError(f"Unknown theme: {theme}")
         self.theme = theme
+        self.save()
+
+    # --- Plugins ---
+
+    def set_hidden_plugins(self, keys: frozenset[str]):
+        self.hidden_plugins = keys
         self.save()
 
     # --- Other settings ---

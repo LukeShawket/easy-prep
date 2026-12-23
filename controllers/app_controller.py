@@ -20,6 +20,7 @@ from models.export_request import ExportRequest
 from models.grid import GridContent
 from models.import_item import ImportItem
 from models.log import LogModel
+from models.plugin_changes import PluginChanges, PluginRow
 from models.run_log import CANCELLED, FAILED, SUCCESS, RunEntry
 from models.settings import AppSettings
 from models.sql_script import SqlScript
@@ -36,7 +37,7 @@ from services.sql_completer import SQLCompleter
 from services.sql_errors import short_error
 from services.sql_executor import SQLExecutor, SQLOutcome
 from services.plugin_installer import PluginInstaller
-from services.plugin_loader import load_plugins
+from services.plugin_loader import is_built_in, load_plugins, plugin_key
 from services.plugin_process import PluginProcess
 from services.plugin_runner import PluginRun, PluginRunner
 from services.plugin_schema import PluginSchema
@@ -47,6 +48,7 @@ from views.export_dialog import ExportDialog, TableExportDialog
 from views.import_dialog import ImportDialog
 from views.message_dialog import MessageDialog
 from views.name_dialog import NameDialog
+from views.plugins_window import PluginsWindow
 from views.print_dialog import PrintDialog
 from views.settings_window import SettingsWindow
 from views.theme import theme_manager
@@ -118,7 +120,7 @@ class AppController:
         tb.act_import_folder.triggered.connect(self.import_folder_into_current_db)
         tb.act_export_data.triggered.connect(self.open_export_dialog)
         tb.btn_print.clicked.connect(self.open_print_dialog)
-        tb.btn_add_plugins.clicked.connect(self.add_plugins)
+        tb.btn_add_plugins.clicked.connect(self.open_plugins_window)
         tb.btn_settings.clicked.connect(self.open_settings)
 
         # Queued, so the program the files come from doesn't wait for our dialogs
@@ -131,7 +133,7 @@ class AppController:
 
         # Dashboard
         dash.action_selected.connect(self.on_action_selected)
-        dash.add_plugins_requested.connect(self.add_plugins)
+        dash.add_plugins_requested.connect(self.open_plugins_window)
         dash.db_panel.open_requested.connect(self.open_relation)
         dash.db_panel.query_requested.connect(self.query_relation)
         dash.db_panel.refresh_requested.connect(self.refresh_catalog)
@@ -830,63 +832,72 @@ class AppController:
                 return
 
     def _show_actions(self):
-        self.win.dashboard_page.set_actions([plugin.b_name for plugin in self.apps])
+        self.win.dashboard_page.set_actions([p.b_name for p in self.apps if self._is_shown(p)])
 
-    def add_plugins(self):
-        """Copy plugin files that the user picks into the app, and list them under Actions."""
+    def _is_shown(self, plugin) -> bool:
+        return plugin_key(plugin) not in self.memory.hidden_plugins
+
+    def open_plugins_window(self):
+        """Let the user hide, add and drop tools. All of it happens once they apply it."""
         if self._is_busy:
             return
-        paths, _ = QFileDialog.getOpenFileNames(
-            self.win, "Add Plugins", str(self.START_DIR), "Python Files (*.py)"
-        )
-        try:
-            replaced = [Path(path).name for path in paths if PluginInstaller.replaces(path)]
-        except OSError as e:
-            self.log.error(f"Could not read the plugins: {e}", e)
-            return
-        if not paths or (
-            replaced
-            and not ConfirmDialog.ask(
-                self.win,
-                "Replace Plugins",
-                f"The app already has {', '.join(replaced)}. "
-                "Adding it again replaces the version in the app.",
-                "Replace",
-                "refresh-cw",
+        rows = [
+            PluginRow(
+                key=plugin_key(plugin),
+                name=plugin.b_name,
+                description=str(getattr(plugin, "description", "")),
+                is_built_in=is_built_in(plugin_key(plugin)),
+                is_hidden=not self._is_shown(plugin),
             )
-        ):
+            for plugin in self.apps
+        ]
+        window = PluginsWindow(rows, PluginInstaller.inspect, str(self.START_DIR), self.win)
+        if not window.exec():
+            return
+        changes = window.changes
+        if not (changes.add or changes.drop):
+            self._show_plugins((self.apps, [], [], []), changes)
             return
         self._run_alone(
-            lambda: PluginInstaller.install(paths, self.apps),
-            self._show_added_plugins,
+            lambda: PluginInstaller.change(changes.add, changes.drop, self.apps),
+            lambda result: self._show_plugins(result, changes),
             lambda error: None,
-            "Adding plugins...",
-            failure_text="Could not add the plugins: ",
+            "Changing the plugins...",
+            failure_text="Could not change the plugins: ",
         )
 
-    def _show_added_plugins(self, result: tuple[list, list, list[str]]):
+    def _show_plugins(self, result: tuple[list, list, list, list[str]], changes: PluginChanges):
+        """Show the tools there are now, after the changes were made."""
         open_plugin = self._plugin
-        self.apps, added, problems = result
+        self.apps, added, dropped, problems = result
+        self.memory.set_hidden_plugins(changes.hidden & {plugin_key(p) for p in self.apps})
         self._show_actions()
-        if open_plugin is not None and open_plugin not in self.apps:
+        if open_plugin is not None and not (
+            open_plugin in self.apps and self._is_shown(open_plugin)
+        ):
             self._close_replaced_tool(open_plugin)
-        if added:
-            names = ", ".join(plugin.b_name for plugin in added)
-            self.log.info(f"Added to Actions: {names}")
+        done = [
+            f"{what} {', '.join(plugin.b_name for plugin in plugins)}"
+            for what, plugins in (("added", added), ("removed", dropped))
+            if plugins
+        ]
+        self.log.info(f"Plugins: {'; '.join(done)}" if done else "Plugins updated")
         if problems:
             for problem in problems:
-                self.log.error(f"Plugin not added: {problem}")
+                self.log.error(f"Plugin not changed: {problem}")
             MessageDialog.show_message(
-                self.win, "Some Plugins Were Not Added", "\n\n".join(problems[: self.MAX_PROBLEMS])
+                self.win,
+                "Some Plugins Were Not Changed",
+                "\n\n".join(problems[: self.MAX_PROBLEMS]),
             )
 
     def _close_replaced_tool(self, plugin):
-        """Show the new version of the tool that was open, or the table if it has another name."""
+        """Show the new version of the tool that was open, or the table if there is none."""
         self._plugin = None
         dash = self.win.dashboard_page
         if not dash.is_tool_view():
             return
-        if any(other.b_name == plugin.b_name for other in self.apps):
+        if any(other.b_name == plugin.b_name and self._is_shown(other) for other in self.apps):
             self.on_action_selected(plugin.b_name)
         else:
             self.data.show_current_table()

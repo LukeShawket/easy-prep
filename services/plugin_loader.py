@@ -5,6 +5,17 @@ from pathlib import Path
 from services.plugin_schema import PluginSchema
 
 APPS_DIR = Path("apps")
+# The files in there that come with the app. Any other is the user's.
+BUILT_IN = frozenset(
+    {
+        "clean_data",
+        "column_types",
+        "data_validation",
+        "find_replace",
+        "group_aggregate",
+        "split_by_delimiter",
+    }
+)
 
 
 def load_plugins() -> tuple[list, list[str]]:
@@ -27,6 +38,16 @@ def load_plugins() -> tuple[list, list[str]]:
 def sort_plugins(plugins: list) -> list:
     """The order of the Actions menu."""
     return sorted(plugins, key=lambda plugin: plugin.b_name.lower())
+
+
+def plugin_key(plugin) -> str:
+    """Name of the file that a plugin was loaded from, without .py. Stays the same if it is
+    renamed in there."""
+    return type(plugin).__module__.rpartition(".")[2]
+
+
+def is_built_in(key: str) -> bool:
+    return key.lower() in BUILT_IN
 
 
 def module_name(path: Path) -> str:

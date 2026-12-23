@@ -87,7 +87,7 @@ class CustomTitleBar(WindowTitleBar):
         )
         self.btn_print = IconButton("printer", "Print the table, result or SQL query on screen")
         self.btn_add_plugins = IconButton(
-            "blocks", "Add plugins: Python files that become tools. Only add ones you trust"
+            "blocks", "Add plugins, or hide and remove the ones you have"
         )
         self.btn_settings = IconButton("settings", "Settings")
 
