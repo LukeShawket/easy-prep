@@ -196,9 +196,17 @@ class ClickTestCase(AppTestCase):
 
     # --- SQL and tools ---
 
+    def open_tab(self, label: str):
+        """Click one of the tabs of the workspace."""
+        tabs = self.dash.tabs
+        index = [tabs.tabText(i) for i in range(tabs.count())].index(label)
+        QTest.mouseClick(tabs, LEFT, pos=tabs.tabRect(index).center())
+        qt_app.processEvents()
+        self.assertEqual(tabs.currentIndex(), index)
+
     def open_sql(self, sql: str | None = None):
         if not self.dash.is_sql_view():
-            self.click(self.dash.btn_sql)
+            self.open_tab("SQL Editor")
         if sql is not None:
             self.dash.sql_editor.set_sql(sql)
 
@@ -208,6 +216,7 @@ class ClickTestCase(AppTestCase):
         self.settle()
 
     def choose_tool(self, name: str):
+        self.open_tab("Actions")
         self.in_menu(lambda: QTest.mouseClick(self.dash.btn_actions, LEFT), name)
         self.assertTrue(self.dash.is_tool_view())
 

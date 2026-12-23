@@ -17,6 +17,7 @@ class UsageController:
     LONGEST_STEP = 2 * SAVE_MS / 1000  # more means that the computer was asleep
     SQL_AREA = "SQL Editor"
     DATA_AREA = "Data View"
+    SCHEMA_AREA = "Schema"
 
     def __init__(self, window, usage: UsageLog, get_tool_name: Callable[[], str | None]):
         self.win = window
@@ -52,6 +53,8 @@ class UsageController:
             return None
         if dash.is_sql_view():
             return self.SQL_AREA
+        if dash.is_schema_view():
+            return self.SCHEMA_AREA
         return self._get_tool_name() if dash.is_tool_view() else self.DATA_AREA
 
     @staticmethod

@@ -14,15 +14,23 @@ import re
 from views.database_panel import DatabasePanel
 from views.icons import IconButton
 from views.result_split import ResultSplit
+from views.schema_view import SchemaView
 from views.table_view import DataTableView
 from views.sql_tabs import SqlTabs
 from views.process_view import ProcessView
+from views.view_tabs import ViewTabs
 
 RUN_SQL_TIP = "Run the selected SQL, or the whole query if nothing is selected (Ctrl+Enter)"
 RUN_TOOL_TIP = "Run this tool on the current table"
 
 
 class DashboardView(QWidget):
+    """The workspace: the databases, and beside them its views as tabs next to each other.
+
+    Every view keeps what is in it while another one is open.
+    """
+
+    tab_opened = pyqtSignal()  # by the user, so the view may need something to show
     action_selected = pyqtSignal(str)
     add_plugins_requested = pyqtSignal()
     undo_requested = pyqtSignal()
@@ -37,7 +45,7 @@ class DashboardView(QWidget):
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(14)
 
-        # Workspace card: contextual toolbar and shared view stack
+        # Workspace card: the tabs, the buttons of the open one, and the views
         center_card = QFrame()
         center_card.setObjectName("Card")
         center_layout = QVBoxLayout(center_card)
@@ -47,15 +55,19 @@ class DashboardView(QWidget):
         action_bar = QHBoxLayout()
         action_bar.setSpacing(6)
 
-        # Always visible
-        self.btn_data = IconButton("table-2", "Show the current table", "Data")
-        self.btn_sql = IconButton("square-terminal", "Show or hide the SQL editor", "SQL")
+        self.tabs = ViewTabs("Data View", "Schema", "SQL Editor", "Actions")
+        self.tabs.set_icons("table-2", "columns-3", "square-terminal", "zap")
+        self.tabs.setAccessibleName("Workspace")
+        self.tabs.currentChanged.connect(self._on_tab_opened)
+
+        # Contextual: Plugin-only
         self.btn_actions = IconButton(
-            "zap", "Choose a tool to run on the current table", "Actions"
+            "zap", "Choose a tool to run on the current table", "Choose Tool"
         )
         self.btn_actions.setObjectName("ActionsButton")
         self.actions_menu = QMenu(self.btn_actions)
         self.actions_menu.triggered.connect(self._on_action)
+        self.act_add_plugins: QAction | None = None
         self.btn_actions.setMenu(self.actions_menu)
 
         # Contextual: Run (SQL + Plugins)
@@ -80,9 +92,9 @@ class DashboardView(QWidget):
             "save", "Save every row of the table or result on screen as a new table", "Save"
         )
 
+        action_bar.addWidget(self.tabs)
+        action_bar.addSpacing(8)
         for btn in (
-            self.btn_data,
-            self.btn_sql,
             self.btn_actions,
             self.btn_run,
             self.btn_format_sql,
@@ -98,10 +110,10 @@ class DashboardView(QWidget):
 
         center_layout.addLayout(action_bar)
 
-        # Single shared stack: 0 = Table View, 1 = SQL Editor, 2 = Process View
-        self.center_stack = QStackedWidget()
+        self.center_stack = QStackedWidget()  # in the order of the tabs
 
         self.table_view = DataTableView()
+        self.schema_page = SchemaView()
         self.sql_editor = SqlTabs()
         self.process_view = ProcessView()
 
@@ -109,9 +121,9 @@ class DashboardView(QWidget):
         self.sql_page = ResultSplit(self.sql_editor)
         self.tool_page = ResultSplit(self.process_view)
 
-        self.center_stack.addWidget(self.table_view)     # index 0
-        self.center_stack.addWidget(self.sql_page)       # index 1
-        self.center_stack.addWidget(self.tool_page)      # index 2
+        for page in (self.table_view, self.schema_page, self.sql_page, self.tool_page):
+            self.center_stack.addWidget(page)
+        self.process_view.tool_selected.connect(self.action_selected)
 
         self.center_stack.currentChanged.connect(lambda _: self._sync_action_bar())
         self._sync_action_bar()
@@ -131,6 +143,9 @@ class DashboardView(QWidget):
 
         root.addWidget(self.splitter, 1)
 
+    def is_schema_view(self) -> bool:
+        return self.center_stack.currentWidget() is self.schema_page
+
     def is_sql_view(self) -> bool:
         return self.center_stack.currentWidget() is self.sql_page
 
@@ -141,6 +156,7 @@ class DashboardView(QWidget):
         is_sql = self.is_sql_view()
         is_plugin = self.is_tool_view()
 
+        self.btn_actions.setVisible(is_plugin)
         self.btn_run.setVisible(is_sql or is_plugin)
         self.btn_run.setToolTip(RUN_SQL_TIP if is_sql else RUN_TOOL_TIP)
         self.btn_format_sql.setVisible(is_sql)
@@ -159,8 +175,23 @@ class DashboardView(QWidget):
                 f"{verb} {label} ({keys})" if label else f"Nothing to {verb.lower()}"
             )
 
+    # --- Switching between the views ---
+
+    def _on_tab_opened(self, index: int):
+        self.center_stack.setCurrentIndex(index)
+        self.tab_opened.emit()
+
+    def _show(self, page: QWidget):
+        self.tabs.blockSignals(True)
+        self.tabs.setCurrentIndex(self.center_stack.indexOf(page))
+        self.tabs.blockSignals(False)
+        self.center_stack.setCurrentWidget(page)
+
     def show_table_view(self):
-        self.center_stack.setCurrentWidget(self.table_view)
+        self._show(self.table_view)
+
+    def show_schema(self):
+        self._show(self.schema_page)
 
     def show_sql_editor(self, table_ref: str | None = None):
         """Open the editor on a table, given as a quoted SQL reference."""
@@ -178,17 +209,10 @@ class DashboardView(QWidget):
                     flags=re.IGNORECASE,
                 )
                 self.sql_editor.set_sql(updated_sql)
-        self.center_stack.setCurrentWidget(self.sql_page)
-
-    def toggle_sql_editor(self, table_ref: str | None = None):
-        if self.is_sql_view():
-            self.show_table_view()
-        else:
-            # A query that is already written stays as it is, to match its results
-            self.show_sql_editor(None if self.sql_editor.get_sql() else table_ref)
+        self._show(self.sql_page)
 
     def show_process_view(self):
-        self.center_stack.setCurrentWidget(self.tool_page)
+        self._show(self.tool_page)
 
     def set_actions(self, names: list[str]):
         """List the tools, and below them the item that adds more."""

@@ -2,20 +2,17 @@ from collections.abc import Callable
 from dataclasses import replace
 
 import duckdb
-import pandas as pd
 
 from controllers.grid_controller import GridController
 from controllers.log_controller import LogController
-from models.catalog import Relation
 from models.grid import GridContent, GridPage, GridState
 from models.history import Step
-from services.metadata_reader import MetadataReader
 from services.table_changer import TableChanger
 from views.confirm_dialog import ConfirmDialog
 
 
 class DataController(GridController):
-    """The data view: tables of the database, and information about them."""
+    """The data view: tables of the database."""
 
     def __init__(self, window, databases, log: LogController, on_schema_changed: Callable[[], None]):
         super().__init__(window, databases, log, window.dashboard_page.table_view)
@@ -51,40 +48,11 @@ class DataController(GridController):
         return True
 
     def show_current_table(self):
-        """Go back to the table that is open, even if the view shows information about one."""
+        """Go back to the table that is open."""
         self.win.dashboard_page.show_table_view()
         content, name = self.state.content, self.work_space.current_sheet_name
         if name and (content is None or content.sheet != name):
             self.show_sheet(name)
-
-    def show_database_info(self):
-        work_space = self.work_space
-        self._show_metadata(
-            f"Database info: {work_space.db_name}",
-            lambda: MetadataReader.database_info(
-                work_space.db, work_space.db_name, len(work_space.pending_names())
-            ),
-        )
-
-    def show_table_schema(self, relation: Relation):
-        name = relation.name
-        if self.work_space.is_pending(name) and not self.load_all(
-            self.work_space.sheet_content(name)
-        ):
-            return
-        self._show_metadata(
-            f"Schema: {relation.name}",
-            lambda: MetadataReader.table_schema(self.work_space.db, relation),
-        )
-
-    def _show_metadata(self, title: str, read: Callable[[], pd.DataFrame]):
-        try:
-            frame = read()
-        except duckdb.Error as e:
-            self.report_error(f"Could not read {title}", e)
-            return
-        self.show(GridContent(title, frame=frame, read_only=True))
-        self.log.info(title)
 
     # --- Changing columns and rows ---
 

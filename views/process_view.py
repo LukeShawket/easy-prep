@@ -1,11 +1,12 @@
 from dataclasses import replace
 from typing import Any
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from models.form_field import COLUMNS, FieldOption, FormField
 from views.form_fields import FieldWidget, make_field_widget
+from views.row_button import RowButton
 
 
 class _FieldRow(QWidget):
@@ -40,7 +41,9 @@ class _FieldRow(QWidget):
 
 
 class ProcessView(QWidget):
-    """The form of a tool, centered on the page."""
+    """The form of a tool, centered on the page. Lists the tools until one is chosen."""
+
+    tool_selected = pyqtSignal(str)
 
     FORM_WIDTH = 640
 
@@ -48,6 +51,7 @@ class ProcessView(QWidget):
         super().__init__(parent)
         self._fields: list[FormField] = []
         self._rows: dict[Any, _FieldRow] = {}
+        self._columns: list[str] = []
         self._build_ui()
 
     def _build_ui(self):
@@ -56,6 +60,9 @@ class ProcessView(QWidget):
         self.description = QLabel()
         self.description.setObjectName("MutedText")
         self.description.setWordWrap(True)
+        self.target = QLabel()
+        self.target.setObjectName("ItemTitle")
+        self.target.setTextFormat(Qt.TextFormat.PlainText)
 
         card = QFrame()
         card.setObjectName("FormCard")
@@ -71,6 +78,7 @@ class ProcessView(QWidget):
         column_layout.setSpacing(6)
         column_layout.addWidget(self.title)
         column_layout.addWidget(self.description)
+        column_layout.addWidget(self.target)
         column_layout.addSpacing(10)
         column_layout.addWidget(card)
         column_layout.addStretch()
@@ -98,34 +106,71 @@ class ProcessView(QWidget):
 
     # --- Public API ---
 
-    def show_form(
-        self, title: str, description: str, fields: list[FormField], columns: list[str]
-    ):
-        """Show a tool's fields. Those that offer columns list the ones given."""
-        self.title.setText(title)
-        self.description.setText(description)
-        self.description.setVisible(bool(description))
-        column_options = tuple(FieldOption(column, column) for column in columns)
-        self._fields = [
-            replace(field, options=column_options) if field.options == COLUMNS else field
-            for field in fields
-        ]
+    def show_tools(self, tools: list[tuple[str, str]]):
+        """Offer the tools, given as names with descriptions, because none is chosen."""
+        self._set_heading("Actions", "Choose a tool to run on the open table.")
+        self.target.hide()
+        self._fields = []
+        self._empty_form()
+        self.form.setSpacing(4)
+        for name, description in tools:
+            row = RowButton("zap", name, " ".join(description.split()), f"Open {name}")
+            row.clicked.connect(lambda _, chosen=name: self.tool_selected.emit(chosen))
+            self.form.addWidget(row)
+
+    def show_form(self, title: str, description: str, fields: list[FormField]):
+        """Show a tool's fields. set_table() says what those that offer columns list."""
+        self._set_heading(title, description)
+        self._fields = fields
+        self.form.setSpacing(20)
         self.reset_form()
+
+    def set_table(self, name: str, columns: list[str]):
+        """Fit the form to the table that the tool would run on, keeping what is filled in."""
+        self.target.setText(f"Table: {name}" if name else "No table is open")
+        self.target.show()
+        if columns == self._columns:
+            return
+        self._columns = list(columns)
+        if any(field.options == COLUMNS for field in self._fields):
+            self._fill_form({key: row.input.value() for key, row in self._rows.items()})
 
     def reset_form(self):
         """Put every field back to its default."""
+        self._fill_form({})
+        self.scroll.verticalScrollBar().setValue(0)
+
+    def _set_heading(self, title: str, description: str):
+        self.title.setText(title)
+        self.description.setText(description)
+        self.description.setVisible(bool(description))
+
+    def _empty_form(self):
         while self.form.count():
             row = self.form.takeAt(0).widget()
             row.hide()
-            row.deleteLater()
-        self._rows = {field.id: _FieldRow(field) for field in self._fields}
+            row.deleteLater()  # later, as one of them may just have been clicked
+        self._rows = {}
+
+    def _fill_form(self, values: dict[Any, Any]):
+        """Make the fields. `values` replaces defaults, except for columns that are gone."""
+        self._empty_form()
+        column_options = tuple(FieldOption(column, column) for column in self._columns)
+        for field in self._fields:
+            value = values.get(field.id, field.default)
+            if field.options == COLUMNS:
+                field = replace(field, options=column_options)
+                if isinstance(value, list):
+                    value = [column for column in value if column in self._columns]
+                elif value not in self._columns:
+                    value = field.default
+            self._rows[field.id] = _FieldRow(replace(field, default=value))
         for row in self._rows.values():
             row.input.changed.connect(self._update_visibility)
             self.form.addWidget(row)
         if not self._rows:
             self.form.addWidget(QLabel("This tool has no options. Press Run to start it."))
         self._update_visibility()
-        self.scroll.verticalScrollBar().setValue(0)
 
     def values(self) -> dict[Any, Any]:
         """What was filled in, by field id. Hidden fields count as empty."""

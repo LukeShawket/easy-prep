@@ -23,7 +23,7 @@ class DatabaseMenuTest(ClickTestCase):
     def test_info(self):
         self.db_menu("DB Info")
         self.assertEqual(self.message, f"Database info: {self.name}")
-        self.assertGreater(len(self.shown().rows), 0)
+        self.assertGreater(len(self.shown(self.dash.schema_page.table_view).rows), 0)
 
     def test_save(self):
         target = self.folder / "kept.duckdb"
@@ -92,12 +92,13 @@ class TableMenuTest(ClickTestCase):
         self.assertIn('"other"', self.dash.sql_editor.get_sql())
 
     def test_schema_of_a_table_and_a_view(self):
+        schema = self.dash.schema_page.table_view
         self.tree_menu("other", "Table Schema")
         self.assertEqual(self.message, "Schema: other")
-        self.assertEqual(len(self.shown().rows), 1)
+        self.assertEqual(len(self.shown(schema).rows), 1)
         self.tree_menu("cheap", "View Schema")
         self.assertEqual(self.message, "Schema: cheap")
-        self.assertEqual(len(self.shown().rows), 3)
+        self.assertEqual(len(self.shown(schema).rows), 3)
 
     def test_export(self):
         def export(dialog):

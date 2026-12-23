@@ -175,18 +175,71 @@ class ToolbarButtonsTest(ClickTestCase):
         super().setUp()
         self.open_sales()
 
-    def test_data_sql_and_actions_switch_the_view(self):
-        self.click(self.dash.btn_sql)
-        self.assertTrue(self.dash.is_sql_view())
-        self.assertIn('"sales"', self.dash.sql_editor.get_sql())
-        self.choose_tool("Data Validation")
-        self.click(self.dash.btn_data)
-        self.assertIs(self.dash.center_stack.currentWidget(), self.dash.table_view)
+    def page(self):
+        return self.dash.center_stack.currentWidget()
 
-    def test_sql_button_again_goes_back_to_the_table(self):
-        self.click(self.dash.btn_sql)
-        self.click(self.dash.btn_sql)
-        self.assertFalse(self.dash.is_sql_view())
+    def test_the_tabs_switch_the_view(self):
+        tabs = self.dash.tabs
+        labels = [tabs.tabText(i) for i in range(tabs.count())]
+        self.assertEqual(labels, ["Data View", "Schema", "SQL Editor", "Actions"])
+        self.assertGreaterEqual(tabs.width(), tabs.sizeHint().width())
+        self.open_tab("SQL Editor")
+        self.assertIn('"sales"', self.dash.sql_editor.get_sql())
+        self.open_tab("Schema")
+        self.assertIs(self.page(), self.dash.schema_page)
+        schema = self.shown(self.dash.schema_page.table_view).rows
+        self.assertEqual(list(schema["Column"]), ["id", "city", "price"])
+        self.open_tab("Actions")
+        self.assertIs(self.page(), self.dash.tool_page)
+        self.click(self.button(self.dash.process_view, "Open Data Validation"))
+        self.assertEqual(self.dash.process_view.title.text(), "Data Validation")
+        self.open_tab("Data View")
+        self.assertIs(self.page(), self.dash.table_view)
+
+    def test_every_view_keeps_what_is_in_it(self):
+        self.controller.data.filter_rows("city = 'Paris'")
+        self.run_sql("SELECT 42 AS answer")
+        self.choose_tool("Find & Replace")
+        self.field("find").input.setText("Rome")
+        self.open_tab("Schema")
+        self.controller.schema.filter_rows("\"Column\" = 'city'")
+        for label in ("Data View", "SQL Editor", "Actions", "Schema") * 2:
+            self.open_tab(label)
+        self.assertEqual(self.shown(self.dash.schema_page.table_view).total_rows, 1)
+        self.assertEqual(self.shown().total_rows, 83)
+        self.assertEqual(self.dash.sql_editor.get_sql(), "SELECT 42 AS answer")
+        self.assertEqual(self.shown(self.dash.sql_page.table_view).rows.iloc[0, 0], 42)
+        self.assertEqual(self.field("find").value(), "Rome")
+
+    def test_schema_and_tool_follow_the_open_table(self):
+        self.controller.work_space.db.execute("CREATE TABLE other AS SELECT 1 AS id, 2 AS size")
+        self.controller.refresh_catalog()
+        self.open_tab("Schema")
+        self.choose_tool("Clean & Remove Duplicates")
+        process = self.dash.process_view
+        columns = next(f for f in process._fields if f.options == "columns" and f.type == "multiselect")
+        self.tick(columns.id, "id", "city")
+        self.tree_menu("other", "Open Data")
+        self.open_tab("Actions")
+        self.assertEqual(process.target.text(), "Table: other")
+        self.assertEqual(self.field(columns.id).value(), ["id"])  # there is no city here
+        self.open_tab("Schema")
+        shown = self.shown(self.dash.schema_page.table_view)
+        self.assertEqual(list(shown.rows["Column"]), ["id", "size"])
+        self.tree_menu("sales", "Table Schema")  # asked for by name, so it stays
+        self.open_tab("Data View")
+        self.open_tab("Schema")
+        self.assertEqual(self.dash.schema_page.title.full_text(), "Schema: sales")
+
+    def test_another_database_opens_in_the_same_view(self):
+        first = self.window.databases.items()[0][0]
+        self.controller.open_temp_database()
+        for label in ("Schema", "SQL Editor", "Actions"):
+            self.open_tab(label)
+            page = self.page()
+            self.controller.select_database(first)
+            self.assertIs(self.page(), page)
+            self.controller.select_database(first + 1)
 
     def test_run_sql(self):
         self.run_sql('SELECT city, sum(price) AS total FROM "sales" GROUP BY city ORDER BY city')

@@ -80,6 +80,7 @@ class PluginsTestCase(ClickTestCase):
 class PluginsWindowTest(PluginsTestCase):
     def test_both_entry_points_open_the_window_and_no_file_dialog(self):
         self.open_sales()
+        self.open_tab("Actions")
         seen = []
         with mock.patch(OPEN_FILES, side_effect=AssertionError):
             self.in_window(lambda window: seen.append(type(window)))

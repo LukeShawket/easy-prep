@@ -13,6 +13,7 @@ from controllers.data_controller import DataController
 from controllers.grid_controller import GridController
 from controllers.log_controller import LogController
 from controllers.result_controller import ResultController
+from controllers.schema_controller import SchemaController
 from controllers.usage_controller import UsageController
 from models.catalog import MAIN_SCHEMA, DatabaseNode, Relation
 from models.completion import SchemaSnapshot
@@ -86,6 +87,7 @@ class AppController:
         self.data = DataController(
             window, databases, self.log, on_schema_changed=self.refresh_catalog
         )
+        self.schema = SchemaController(window, databases, self.log)
         self.sql_result = ResultController(
             window, databases, self.log, dash.sql_page, lambda work_space: work_space.sql_result
         )
@@ -142,8 +144,8 @@ class AppController:
         dash.db_panel.open_requested.connect(self.open_relation)
         dash.db_panel.query_requested.connect(self.query_relation)
         dash.db_panel.refresh_requested.connect(self.refresh_catalog)
-        dash.db_panel.info_requested.connect(self.data.show_database_info)
-        dash.db_panel.schema_requested.connect(self.data.show_table_schema)
+        dash.db_panel.info_requested.connect(self.schema.show_database_info)
+        dash.db_panel.schema_requested.connect(self.schema.show_table)
         dash.db_panel.new_schema_requested.connect(self.create_schema)
         dash.db_panel.rename_requested.connect(self.rename_database)
         dash.db_panel.select_requested.connect(self.select_database)
@@ -152,8 +154,7 @@ class AppController:
         dash.db_panel.drop_requested.connect(self.drop_database)
         dash.db_panel.export_requested.connect(self.export_table)
         dash.db_panel.drop_table_requested.connect(self.drop_table)
-        dash.btn_data.clicked.connect(self.data.show_current_table)
-        dash.btn_sql.clicked.connect(self.open_sql_editor)
+        dash.tab_opened.connect(self.fill_open_view)
         dash.btn_run.clicked.connect(self.run_current_view)
         dash.btn_clear.clicked.connect(self.clear_current_view)
         dash.btn_format_sql.clicked.connect(dash.sql_editor.format_sql)
@@ -164,10 +165,10 @@ class AppController:
         dash.redo_requested.connect(self.redo)
         dash.center_stack.currentChanged.connect(self.sync_undo_buttons)
         dash.sql_editor.undo_changed.connect(self.sync_undo_buttons)
-        for grid in (self.data, self.sql_result, self.tool_result):
+        for grid in (self.data, self.schema, self.sql_result, self.tool_result):
             grid.on_history_changed = self.sync_undo_buttons
             grid.run_task = self.run_and_wait
-        for result in (self.sql_result, self.tool_result):
+        for result in (self.schema, self.sql_result, self.tool_result):
             result.view.export_requested.connect(self.open_export_dialog)
             result.view.print_requested.connect(self.open_print_dialog)
             result.view.reload_requested.connect(result.reload)
@@ -494,13 +495,26 @@ class AppController:
         self._show_workspace()
         self.go_to_workspace()
 
-    def _show_workspace(self):
-        """Bring the active database on screen."""
+    def fill_open_view(self):
+        """Give the view that is open what it needs, if there is nothing in it yet."""
+        dash = self.win.dashboard_page
+        if dash.is_sql_view():
+            self.open_sql_editor()
+        elif dash.is_schema_view():
+            self.schema.follow_table()
+        elif dash.is_tool_view():
+            self._fit_tool_to_table()
+        else:
+            self.data.show_current_table()
+
+    def _show_workspace(self, bring_up: bool = True):
+        """Bring the active database on screen. `bring_up` opens the data view for that."""
         work_space = self.work_space
         self.win.dashboard_page.sql_editor.set_scripts(
             work_space.scripts, work_space.active_script
         )
-        self.data.show(work_space.data.content)
+        self.data.show(work_space.data.content, bring_up=bring_up)
+        self.schema.show(work_space.schema.content, bring_up=False)
         self.sql_result.restore()
         self.tool_result.restore()
         self.sync_undo_buttons()
@@ -514,14 +528,10 @@ class AppController:
     # --- Database: switch, rename, create and save ---
 
     def select_database(self, key: int):
-        dash = self.win.dashboard_page
-        in_editor = dash.is_sql_view()
         self._keep_scripts()
         self.databases.select(key)
-        self._show_workspace()
-        if in_editor:
-            is_empty = not dash.sql_editor.get_sql()
-            dash.show_sql_editor(self._current_table_ref() if is_empty else None)
+        self._show_workspace(bring_up=False)
+        self.fill_open_view()
 
     def _keep_scripts(self):
         """Remember the SQL tabs with their database, before another one becomes active."""
@@ -920,15 +930,29 @@ class AppController:
                     plugin.title.strip(),
                     getattr(plugin, "description", ""),
                     PluginSchema.read(plugin),
-                    self.work_space.current_columns,
                 )
+                self._fit_tool_to_table()
                 self.win.dashboard_page.show_process_view()
                 self.usage_time.note_area()  # the view stays the same between two tools
                 self.log.info(f"Action: {action_name}")
                 return
 
+    def _fit_tool_to_table(self):
+        """The open tool works on the open table, which may be another one than before."""
+        if self._plugin is not None:
+            work_space = self.work_space
+            self.win.dashboard_page.process_view.set_table(
+                work_space.current_sheet_name, work_space.current_columns
+            )
+
     def _show_actions(self):
-        self.win.dashboard_page.set_actions([p.b_name for p in self.apps if self._is_shown(p)])
+        dash = self.win.dashboard_page
+        shown = [plugin for plugin in self.apps if self._is_shown(plugin)]
+        dash.set_actions([plugin.b_name for plugin in shown])
+        if self._plugin is None:
+            dash.process_view.show_tools(
+                [(plugin.b_name, str(getattr(plugin, "description", ""))) for plugin in shown]
+            )
 
     def _is_shown(self, plugin) -> bool:
         return plugin_key(plugin) not in self.memory.hidden_plugins
@@ -990,6 +1014,7 @@ class AppController:
     def _close_replaced_tool(self, plugin):
         """Show the new version of the tool that was open, or the table if there is none."""
         self._plugin = None
+        self._show_actions()
         dash = self.win.dashboard_page
         if not dash.is_tool_view():
             return
@@ -1003,7 +1028,9 @@ class AppController:
         return f"{plugin.b_name} result"
 
     def open_sql_editor(self):
-        self.win.dashboard_page.toggle_sql_editor(self._current_table_ref())
+        """Open the editor. If nothing is written there yet, it starts on the open table."""
+        dash = self.win.dashboard_page
+        dash.show_sql_editor(None if dash.sql_editor.get_sql() else self._current_table_ref())
 
     # --- Undo and redo ---
 
@@ -1321,6 +1348,8 @@ class AppController:
         dash = self.win.dashboard_page
         if dash.is_sql_view():
             return self.sql_result
+        if dash.is_schema_view():
+            return self.schema
         return self.tool_result if dash.is_tool_view() else self.data
 
     def open_save_sheet_dialog(self):

@@ -64,6 +64,8 @@ class WorkSpace:
         self.current_columns: list[str] = []
         # Each view with a table keeps its own content and undo steps
         self.data = GridState()
+        self.schema = GridState()
+        self.schema_sheet = ""  # the table that was open when the schema view was filled
         self.sql_result = GridState()
         self.tool_result = GridState()
         self._moved_rows: dict[tuple[str, int], int] = {}  # (sheet, old row id) -> new id

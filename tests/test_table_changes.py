@@ -5,6 +5,7 @@ from unittest import mock
 from PyQt6.QtCore import QItemSelectionModel, QPoint
 from PyQt6.QtWidgets import QMenu
 
+from models.catalog import Relation
 from tests.helpers import AppTestCase
 from views.confirm_dialog import ConfirmDialog
 
@@ -131,8 +132,9 @@ class TableChangesTest(AppTestCase):
         self.assertEqual(len(self.view.model.column_names()), 1)
         self.assertIn("at least one column", self.window.log_bar.message.full_text())
 
-    def test_views_and_information_have_no_menu(self):
-        self.controller.data.show_database_info()
+    def test_views_have_no_menu(self):
+        self.controller.work_space.db.execute("CREATE VIEW seen AS SELECT 1 AS a")
+        self.controller.open_relation(Relation(self.controller.work_space.db_name, "main", "seen"))
         with mock.patch.object(QMenu, "exec", side_effect=AssertionError):
             self.view._show_cell_menu(self.cell(0, 0))
 
