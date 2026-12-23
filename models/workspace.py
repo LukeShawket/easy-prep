@@ -560,9 +560,13 @@ class WorkSpace:
         Returns how many there are.
         """
         self.load_sheets([name])
+        return self.copy_to_parquet(self._db_of(self.relation(name)), self.table_ref(name), path)
+
+    @staticmethod
+    def copy_to_parquet(db: duckdb.DuckDBPyConnection, ref: str, path: Path) -> int:
         target = str(path).replace("'", "''")
-        copy = f"COPY (SELECT * FROM {self.table_ref(name)}) TO '{target}' (FORMAT PARQUET)"
-        return self._db_of(self.relation(name)).execute(copy).fetchall()[0][0]
+        copy = f"COPY (SELECT * FROM {ref}) TO '{target}' (FORMAT PARQUET)"
+        return db.execute(copy).fetchall()[0][0]
 
     def count_rows(self, name: str) -> int:
         """How many rows a table has, once all of it is in the database."""

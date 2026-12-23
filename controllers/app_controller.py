@@ -18,7 +18,13 @@ from controllers.log_controller import LogController
 from controllers.result_controller import ResultController
 from controllers.schema_controller import SchemaController
 from controllers.usage_controller import UsageController
-from models.catalog import MAIN_SCHEMA, CatalogNode, DatabaseNode, Relation, ServerNode
+from models.catalog import (
+    MAIN_SCHEMA,
+    CatalogNode,
+    DatabaseNode,
+    Relation,
+    ServerNode,
+)
 from models.completion import ColumnInfo, SchemaSnapshot, TableInfo
 from models.db_connection import DbConnection, ImportRequest, RemoteTable
 from models.export_request import ExportRequest
@@ -29,6 +35,8 @@ from models.plugin_changes import PluginChanges, PluginRow
 from models.run_log import CANCELLED, FAILED, SUCCESS, RunEntry
 from models.save_target import SaveTarget
 from models.settings import AppSettings
+from models.table_choice import TableChoice
+from models.table_source import TableSource
 from models.sql_script import SqlScript
 from models.usage import EXPORT, IMPORT, SQL, TOOL, UsageLog
 from models.workspace import WorkSpace
@@ -1039,6 +1047,7 @@ class AppController:
     def _show_catalog(self, databases: list[DatabaseNode], schema: SchemaSnapshot):
         self.win.dashboard_page.db_panel.set_catalog(databases, self._server_nodes())
         self._schema = replace(schema, tables=(*schema.tables, *self._live_table_infos()))
+        self._fit_tool_to_table()  # its form may offer the tables
         self._mark_current_table()
 
     def _server_nodes(self) -> list[ServerNode]:
@@ -1157,8 +1166,44 @@ class AppController:
         if self._plugin is not None:
             work_space = self.work_space
             self.win.dashboard_page.process_view.set_table(
-                work_space.current_sheet_name, work_space.current_columns
+                work_space.current_sheet_name,
+                work_space.current_columns,
+                {name: source.choice for name, source in self._table_sources().items()},
             )
+
+    def _table_sources(self) -> dict[str, TableSource]:
+        """The tables that a tool's form can offer, by the names that the tool gets.
+
+        Those of the active database come first, then other open ones, then servers.
+        """
+        if self._plugin is None or not PluginSchema.asks_for_tables(self._plugin):
+            return {}
+        active, sources, taken = self.work_space, {}, set()
+
+        def add(label: str, owner, tables, is_other: bool = False):
+            unique, number = label, 2
+            while unique in taken:  # two files can have the same name
+                unique, number = f"{label} ({number})", number + 1
+            taken.add(unique)
+            for table in sorted(tables, key=lambda table: table.schema != "main"):
+                path = (unique, table.schema, table.name) if is_other else table.path
+                columns = tuple(column.name for column in table.columns)
+                choice = TableChoice(".".join(path), table.name, unique, table.schema, columns)
+                sources.setdefault(choice.value, TableSource(choice, table, owner))
+
+        if active.db is not None:
+            add(active.db_name, active, [t for t in self._schema.tables if not t.server])
+        for _, other in self.databases.items():
+            if other is not active:
+                try:
+                    found = SchemaReader.read(other.db, other.db_name, other.listed_tables())
+                except duckdb.Error:
+                    continue
+                add(other.db_name, other, found.tables, is_other=True)
+        for server in self.connector.servers:
+            infos = [t for t in self._schema.tables if t.server == server.alias]
+            add(server.name, server, infos)
+        return sources
 
     def _show_actions(self):
         dash = self.win.dashboard_page
@@ -1320,10 +1365,20 @@ class AppController:
         if sheet not in work_space.entries:
             self.log.warning(f'The table "{sheet}" is no longer there.')
             return
-        needed = work_space.pending_names() if PluginRunner.uses_database(plugin) else [sheet]
+        # Other tables that the form asked for. A tool that takes none gets None instead.
+        picked = PluginSchema.picked_tables(plugin, values)
+        known = self._table_sources() if picked else {}
+        if lost := [name for name in picked or () if name not in known]:
+            self.log.warning(f'The table "{lost[0]}" is no longer there.')
+            return
+        others = [known[name] for name in picked or ()]
+        uses_all = PluginRunner.uses_database(plugin)
+        own = [other.table.name for other in others if other.owner is work_space]
+        needed = work_space.pending_names() if uses_all else [sheet, *own]
         loads_rows = any(work_space.is_pending(name) for name in needed)
         time, run = datetime.now(), PluginRun()
-        cancellation = Cancellation(work_space.interrupt)
+        used = {id(each): each for each in (work_space, *(other.owner for other in others))}
+        cancellation = Cancellation(lambda: [each.interrupt() for each in used.values()])
         page_rows = self.databases.page_rows
         shown: dict[str, Any] = {}  # read in the background too, so the window needn't wait
 
@@ -1342,18 +1397,35 @@ class AppController:
 
         def run_tool():
             work_space.load_sheets(needed)
+            for other in others:
+                check()
+                other.prepare(check)
             check()
-            if PluginRunner.needs_process(plugin, values, work_space.count_rows(sheet)):
+            sources = [(other.owner.db, other.ref) for other in others]
+            row_count = work_space.count_rows(sheet) + sum(
+                db.execute(f"SELECT COUNT(*) FROM {ref}").fetchall()[0][0] for db, ref in sources
+            )
+            if PluginRunner.needs_process(plugin, values, row_count):
                 with PluginProcess() as process:
                     try:
                         rows = work_space.write_parquet(sheet, process.table_path)
+                        for number, (db, ref) in enumerate(sources):
+                            work_space.copy_to_parquet(db, ref, process.picked_path(number))
                     except duckdb.Error:
                         check()  # else it has a type that Parquet doesn't know
                     else:
-                        PluginRunner.run_isolated(plugin, values, rows, process, run, check)
+                        PluginRunner.run_isolated(
+                            plugin, values, rows, process, run, check, picked
+                        )
                         return
             df = work_space.get_table_df(sheet)
-            PluginRunner.run(plugin, values, df, work_space.db, run, cancellation)
+            tables = None
+            if picked is not None:
+                tables = {
+                    name: db.execute(f"SELECT * FROM {ref}").df()
+                    for name, (db, ref) in zip(picked, sources)
+                }
+            PluginRunner.run(plugin, values, df, work_space.db, run, cancellation, tables)
 
         def read_loaded():
             try:
@@ -1390,7 +1462,7 @@ class AppController:
 
         def show_outcome(_):
             self.usage.add_run(TOOL)
-            self.usage.add_tables([sheet])
+            self.usage.add_tables([sheet, *(other.table.name for other in others)])
             if run.result_rows is None:
                 finish(SUCCESS, f"{plugin.b_name} returned no table")
                 self.tool_result.show_log_only()

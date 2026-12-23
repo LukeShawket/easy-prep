@@ -70,23 +70,36 @@ The same window hides tools you don't need from the menu, and removes the ones y
 
 ### Use every table, not just the open one
 
-`df` is the open table as a pandas DataFrame. `db` is a live [DuckDB](https://duckdb.org/) connection to
-the whole database, so a plugin can check one file against another:
+`df` is the open table as a pandas DataFrame. To work across tables, give a field `"options": "tables"`. The user
+picks a database, a schema and a table: from the database that is open, **others that are open, and the live tables of
+your servers**. `self.tables` has the picked ones as DataFrames, by name:
 
 ```python
-class UnknownCustomers:
-    b_name = "Find Unknown Customers"
-    title = "Find Unknown Customers"
-    description = "List the rows whose customer is not in the customers table."
+class AddFromTable:
+    b_name = "Add From Another Table"
+    title = "Add From Another Table"
+    description = "Look up matching rows in another table, and add its columns."
     input_schema = [
-        {"id": "column", "type": "select", "label": "Customer ID column",
+        {"id": "key", "type": "select", "label": "Match this column",
          "options": "columns", "required": True},
+        {"id": "other", "type": "select", "label": "With the table",
+         "options": "tables", "required": True},
+        {"id": "other_key", "type": "select", "label": "On its column",
+         "options": "columns", "table": "other", "required": True},
     ]
 
     def start_app(self, df=None, db=None):
-        known = db.sql("SELECT id FROM customers").df()["id"]
-        return df[~df[self.inputs["column"]].isin(known)]
+        other = self.tables[self.inputs["other"]]
+        return df.merge(other, how="left", left_on=self.inputs["key"],
+                        right_on=self.inputs["other_key"], suffixes=("", "_other"))
 ```
+
+`"table": "other"` makes a field list the columns of the table that was picked there. With the type `multiselect`,
+the user can pick several tables, even from different databases, for example to stack them. The names are as short as
+they can be: `orders`, `hr.people` for another schema, and `archive.main.orders` for another database.
+
+If you prefer SQL, `db` is a live [DuckDB](https://duckdb.org/) connection to your own database, as in
+`db.sql("SELECT id FROM customers").df()`. It doesn't reach servers or other databases, so use `self.tables` for those.
 
 ### What a form can have
 
@@ -98,7 +111,8 @@ class UnknownCustomers:
 | Dates | `date`, `datetime` |
 | Files | `file`, `folder` |
 
-- `"options": "columns"` fills a list with the columns of the open table.
+- `"options": "columns"` fills a list with the columns of the open table, or of the one picked in the field that `"table"` names.
+- `"options": "tables"` fills a list with every table. The picked ones arrive in `self.tables`, by name.
 - `"required"`, `"default"`, `"help"`, `"min"` and `"max"` do what they say.
 - `"visible_if": {"field": "other_id"}` shows a field only when it matters.
 - What the user picks arrives in `self.inputs`, by `id`.
@@ -106,7 +120,7 @@ class UnknownCustomers:
 A plugin runs in the background, so the window keeps responding. That also means `start_app` must not
 open windows of its own, for example with PyQt or `plt.show()`: return a DataFrame instead.
 
-From 50,000 rows on, a plugin gets a process of its own, so that even heavy pandas work can't slow down the
+From 50,000 rows on, counting every table it was given, a plugin gets a process of its own, so that even heavy pandas work can't slow down the
 window, and **Cancel** stops it at once. A plugin that uses `db` always runs inside the app, because DuckDB lets
 only one process have a database open.
 

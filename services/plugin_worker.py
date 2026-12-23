@@ -16,6 +16,7 @@ from time import perf_counter
 SETUP = "setup.json"  # what is needed before anything can be imported
 JOB = "job.pickle"  # which tool, and what was filled in
 TABLE = "table.parquet"
+PICKED = "picked_{}.parquet"  # the other tables that the tool was given
 RESULT = "result.parquet"
 STATUS = "status.json"  # how it ended. Missing if the process was cut short.
 
@@ -30,10 +31,18 @@ def run(folder: Path) -> dict:
     from services.plugin_schema import PluginSchema
 
     plugin = getattr(import_module(job["module"]), job["name"])()
-    PluginSchema.pass_values(plugin, job["values"])
+    names = job["tables"]
     # Read by DuckDB, so that every column gets the type it has without this process too
     with duckdb.connect() as db:
-        frame = db.execute("SELECT * FROM read_parquet(?)", [str(folder / TABLE)]).df()
+
+        def read(file: str):
+            return db.execute("SELECT * FROM read_parquet(?)", [str(folder / file)]).df()
+
+        frame = read(TABLE)
+        tables = None
+        if names is not None:
+            tables = {name: read(PICKED.format(number)) for number, name in enumerate(names)}
+    PluginSchema.pass_values(plugin, job["values"], tables)
 
     start = perf_counter()
     try:

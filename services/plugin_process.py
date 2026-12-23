@@ -49,6 +49,10 @@ class PluginProcess:
         """Where the table for the tool has to be written before run()."""
         return self.folder / worker.TABLE
 
+    def picked_path(self, number: int) -> Path:
+        """The same for the other tables that the tool is given, in their order."""
+        return self.folder / worker.PICKED.format(number)
+
     @staticmethod
     def can_run(plugin, values: dict[Any, Any]) -> bool:
         """Whether another process can load this tool and what was filled in."""
@@ -65,14 +69,28 @@ class PluginProcess:
             return False
         return True
 
-    def run(self, plugin, values: dict[Any, Any], check: Callable[[], None]) -> ProcessResult:
-        """Run the tool on the table. `check` is called all the while, and can raise to stop it."""
+    def run(
+        self,
+        plugin,
+        values: dict[Any, Any],
+        check: Callable[[], None],
+        tables: list[str] | None = None,
+    ) -> ProcessResult:
+        """Run the tool on the table. `check` is called all the while, and can raise to stop it.
+
+        `tables` are the names of the others that were written, None if it takes no others.
+        """
         kind = type(plugin)
         paths = [*sys.path]
         if str(ROOT) not in paths:
             paths.insert(0, str(ROOT))
         (self.folder / worker.SETUP).write_text(json.dumps({"path": paths}), encoding="utf-8")
-        job = {"module": kind.__module__, "name": kind.__name__, "values": values}
+        job = {
+            "module": kind.__module__,
+            "name": kind.__name__,
+            "values": values,
+            "tables": tables,
+        }
         (self.folder / worker.JOB).write_bytes(pickle.dumps(job))
 
         process = subprocess.Popen(

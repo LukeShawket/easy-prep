@@ -52,7 +52,13 @@ class PluginRunner:
 
     @staticmethod
     def run_isolated(
-        plugin, values: dict[Any, Any], rows: int, process: PluginProcess, run: PluginRun, check
+        plugin,
+        values: dict[Any, Any],
+        rows: int,
+        process: PluginProcess,
+        run: PluginRun,
+        check,
+        tables: list[str] | None = None,
     ):
         """Start a tool on the table that was written for the process.
 
@@ -61,7 +67,7 @@ class PluginRunner:
         run.checked, run.has_started = rows, True
         start = perf_counter()
         try:
-            result = process.run(plugin, values, check)
+            result = process.run(plugin, values, check, tables)
         except BaseException:
             run.seconds = perf_counter() - start
             raise
@@ -78,12 +84,20 @@ class PluginRunner:
             run.frame = pd.DataFrame()
 
     @staticmethod
-    def run(plugin, values: dict[Any, Any], df: pd.DataFrame, db, run: PluginRun, cancellation: Cancellation):
+    def run(
+        plugin,
+        values: dict[Any, Any],
+        df: pd.DataFrame,
+        db,
+        run: PluginRun,
+        cancellation: Cancellation,
+        tables: dict[str, pd.DataFrame] | None = None,
+    ):
         """Start a tool on a table, and put what it does into `run`."""
         run.checked, run.has_started = len(df), True
         start = perf_counter()
         try:
-            PluginSchema.pass_values(plugin, values)
+            PluginSchema.pass_values(plugin, values, tables)
             result = plugin.start_app(df=df, db=db)
         except SystemExit as e:  # must end the tool only, not the app
             raise RuntimeError(f"it tried to exit ({e})") from e

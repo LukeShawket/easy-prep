@@ -25,6 +25,17 @@ class TableInfo:
     columns: tuple[ColumnInfo, ...] = ()
     server: str = ""  # what SQL calls the server it is on, "" for the user's own tables
 
+    @property
+    def path(self) -> tuple[str, ...]:
+        """Its name, with as much before it as SQL needs."""
+        if self.server:
+            return self.server, self.schema, self.name
+        return (self.name,) if self.schema == "main" else (self.schema, self.name)
+
+    @property
+    def full_name(self) -> str:
+        return ".".join(self.path)
+
 
 @dataclass(frozen=True)
 class SchemaSnapshot:

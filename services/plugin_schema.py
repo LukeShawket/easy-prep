@@ -1,4 +1,4 @@
-from models.form_field import COLUMNS, FieldOption, FormField
+from models.form_field import COLUMNS, TABLES, FieldOption, FormField
 
 TYPES = {
     "text", "textarea", "int", "float", "checkbox", "select", "radio", "date", "datetime",
@@ -17,7 +17,7 @@ ALIASES = {
 WITH_OPTIONS = {"select", "radio", "multiselect"}
 _KEYS = {
     "id", "type", "label", "help", "default", "required", "placeholder", "options", "min", "max",
-    "step", "filter", "text_on", "text_off", "visible_if",
+    "table", "step", "filter", "text_on", "text_off", "visible_if",
 }  # fmt: skip
 
 
@@ -40,10 +40,31 @@ class PluginSchema:
         cls._check(fields)
         return fields
 
+    @classmethod
+    def asks_for_tables(cls, plugin) -> bool:
+        return any(field.options == TABLES for field in cls.read(plugin))
+
+    @classmethod
+    def picked_tables(cls, plugin, values: dict) -> list[str] | None:
+        """The names of the tables that were picked, None if the form doesn't ask for any."""
+        fields = [field for field in cls.read(plugin) if field.options == TABLES]
+        if not fields:
+            return None
+        names = []
+        for field in fields:
+            value = values.get(field.id)
+            names += value if isinstance(value, list) else [value] if value else []
+        return list(dict.fromkeys(names))
+
     @staticmethod
-    def pass_values(plugin, values: dict):
-        """Put the values where start_app() finds them: in `inputs`, by field id."""
+    def pass_values(plugin, values: dict, tables: dict | None = None):
+        """Put the values where start_app() finds them: in `inputs`, by field id.
+
+        The rows of the tables that were picked are in `tables`, by name.
+        """
         plugin.inputs = values
+        if tables is not None:
+            plugin.tables = tables
         if not hasattr(plugin, "input_schema"):
             for item in getattr(plugin, "input_items", []):
                 item["return"] = values.get(item.get("id"))
@@ -66,6 +87,7 @@ class PluginSchema:
             required=item.get("required", False),
             placeholder=item.get("placeholder", ""),
             options=cls._options(item.get("options", ())),
+            table_field=item.get("table"),
             minimum=item.get("min"),
             maximum=item.get("max"),
             step=item.get("step"),
@@ -102,10 +124,12 @@ class PluginSchema:
     @staticmethod
     def _options(options) -> tuple[FieldOption, ...] | str:
         """Options are values, or (value, label) pairs."""
-        if options == COLUMNS:
-            return COLUMNS
+        if options in (COLUMNS, TABLES):
+            return options
         if isinstance(options, str):
-            raise SchemaError(f'options must be a list or "{COLUMNS}", not {options!r}')
+            raise SchemaError(
+                f'options must be a list, "{COLUMNS}" or "{TABLES}", not {options!r}'
+            )
         return tuple(
             FieldOption(option[0], str(option[1]))
             if isinstance(option, (tuple, list))
@@ -121,3 +145,17 @@ class PluginSchema:
                 raise SchemaError(f"two fields have the id {field.id!r}")
             if field.depends_on is not None and field.depends_on not in ids:
                 raise SchemaError(f"field {field.id!r} depends on a missing field")
+            if field.options == TABLES and field.type not in ("select", "multiselect"):
+                raise SchemaError(f"field {field.id!r} needs the type select or multiselect")
+            if field.table_field is not None and not any(
+                other.id == field.table_field
+                and other.options == TABLES
+                and other.type == "select"
+                for other in fields
+            ):
+                raise SchemaError(
+                    f'field {field.id!r} takes its columns from {field.table_field!r}, which has '
+                    f'to be a select with the options "{TABLES}"'
+                )
+            if field.table_field is not None and field.options != COLUMNS:
+                raise SchemaError(f'field {field.id!r} has a "table", so its options must be "{COLUMNS}"')

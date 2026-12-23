@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from typing import Any
 
-from PyQt6.QtCore import QDate, QDateTime, QEvent, QObject, Qt, pyqtSignal
+from PyQt6.QtCore import QDate, QDateTime, Qt
 from PyQt6.QtWidgets import (
     QAbstractSpinBox,
     QButtonGroup,
@@ -13,7 +13,6 @@ from PyQt6.QtWidgets import (
     QDateTimeEdit,
     QDoubleSpinBox,
     QFileDialog,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
@@ -21,49 +20,15 @@ from PyQt6.QtWidgets import (
     QSlider,
     QSpinBox,
     QVBoxLayout,
-    QWidget,
 )
 
 from models.form_field import FormField
 from views.check_list import CheckList, CheckOption
+from views.field_widget import FieldWidget
 from views.icons import IconButton
+from views.table_fields import TableInput, TablesInput
 
 MAX_INT = 2**31 - 1  # what QSpinBox can hold
-
-
-class _WheelGuard(QObject):
-    """Lets the wheel scroll the form, not change the input that is under the pointer."""
-
-    def eventFilter(self, watched, event) -> bool:
-        if event.type() == QEvent.Type.Wheel and not watched.hasFocus():
-            event.ignore()
-            return True
-        return False
-
-
-class FieldWidget(QWidget):
-    """The input of a field: shows it, and gives its value."""
-
-    changed = pyqtSignal()
-
-    def __init__(self, field: FormField):
-        super().__init__()
-        self.field = field
-        self.setObjectName("FormInput")
-        self.row = QHBoxLayout(self)
-        self.row.setContentsMargins(0, 0, 0, 0)
-        self.row.setSpacing(8)
-
-    def value(self) -> Any:
-        raise NotImplementedError
-
-    def _add(self, widget: QWidget, stretch: int = 0):
-        widget.setAccessibleName(self.field.label)
-        self.row.addWidget(widget, stretch)
-
-    def _ignore_wheel(self, widget: QWidget):
-        widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        widget.installEventFilter(_WheelGuard(widget))
 
 
 class TextInput(FieldWidget):
@@ -310,4 +275,6 @@ _WIDGETS: dict[str, type[FieldWidget]] = {
 
 
 def make_field_widget(field: FormField) -> FieldWidget:
+    if field.picks_tables:
+        return (TablesInput if field.type == "multiselect" else TableInput)(field)
     return _WIDGETS[field.type](field)

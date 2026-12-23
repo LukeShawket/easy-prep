@@ -4,7 +4,8 @@ from typing import Any
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
-from models.form_field import COLUMNS, FieldOption, FormField
+from models.form_field import COLUMNS, TABLES, FieldOption, FormField
+from models.table_choice import TableChoice
 from views.form_fields import FieldWidget, make_field_widget
 from views.row_button import RowButton
 
@@ -52,7 +53,9 @@ class ProcessView(QWidget):
         super().__init__(parent)
         self._fields: list[FormField] = []
         self._rows: dict[Any, _FieldRow] = {}
+        self._table = ""  # the open one
         self._columns: list[str] = []
+        self._tables: dict[str, TableChoice] = {}  # those of every database, by full name
         self.has_form = False  # a tool is chosen
         self._build_ui()
 
@@ -123,7 +126,7 @@ class ProcessView(QWidget):
         self.form_changed.emit()
 
     def show_form(self, title: str, description: str, fields: list[FormField]):
-        """Show a tool's fields. set_table() says what those that offer columns list."""
+        """Show a tool's fields. set_table() says which columns and tables they offer."""
         self._set_heading(title, description)
         self._fields = fields
         self.form.setSpacing(20)
@@ -131,14 +134,21 @@ class ProcessView(QWidget):
         self.has_form = True
         self.form_changed.emit()
 
-    def set_table(self, name: str, columns: list[str]):
-        """Fit the form to the table that the tool would run on, keeping what is filled in."""
+    def set_table(self, name: str, columns: list[str], tables: dict[str, TableChoice]):
+        """Fit the form to the table that the tool would run on, keeping what is filled in.
+
+        `tables` are all that can be picked in a form, by their full names.
+        """
         self.target.setText(f"Table: {name}" if name else "No table is open")
         self.target.show()
-        if columns == self._columns:
-            return
-        self._columns = list(columns)
-        if any(field.options == COLUMNS for field in self._fields):
+        self._table = name
+        has_new = {COLUMNS: columns != self._columns, TABLES: tables != self._tables}
+        self._columns, self._tables = list(columns), tables
+        if any(
+            has_new[TABLES if field.table_field is not None else field.options]
+            for field in self._fields
+            if field.options in (COLUMNS, TABLES)
+        ):
             self._fill_form({key: row.input.value() for key, row in self._rows.items()})
 
     def reset_form(self):
@@ -159,23 +169,62 @@ class ProcessView(QWidget):
         self._rows = {}
 
     def _fill_form(self, values: dict[Any, Any]):
-        """Make the fields. `values` replaces defaults, except for columns that are gone."""
+        """Make the fields. `values` replaces defaults, except for what is no longer offered."""
         self._empty_form()
-        column_options = tuple(FieldOption(column, column) for column in self._columns)
+        # Tables first, as they decide which columns others offer
+        ready = {f.id: self._filled(f, values) for f in self._fields if f.table_field is None}
+        chosen = {**values, **{f.id: f.default for f in ready.values() if f.type != "multiselect"}}
         for field in self._fields:
-            value = values.get(field.id, field.default)
-            if field.options == COLUMNS:
-                field = replace(field, options=column_options)
-                if isinstance(value, list):
-                    value = [column for column in value if column in self._columns]
-                elif value not in self._columns:
-                    value = field.default
-            self._rows[field.id] = _FieldRow(replace(field, default=value))
-        for row in self._rows.values():
-            row.input.changed.connect(self._update_visibility)
-            self.form.addWidget(row)
+            shown = ready.get(field.id) or self._filled(field, values, chosen[field.table_field])
+            self._add_row(shown)
         if not self._rows:
             self.form.addWidget(QLabel("This tool has no options. Press Run to start it."))
+        self._update_visibility()
+
+    def _filled(self, field: FormField, values: dict[Any, Any], table: str | None = None) -> FormField:
+        """A field with its options, and with the value that it starts with as its default."""
+        value = values.get(field.id, field.default)
+        if field.options in (COLUMNS, TABLES):
+            is_tables = field.options == TABLES
+            if is_tables:
+                options = tuple(self._tables.values())
+            elif field.table_field is None:
+                options = tuple(FieldOption(column, column) for column in self._columns)
+            else:
+                columns = self._tables[table].columns if table in self._tables else ()
+                options = tuple(FieldOption(column, column) for column in columns)
+            offered = [option.value for option in options]
+            field = replace(field, options=options, picks_tables=is_tables)
+            if isinstance(value, list):
+                value = [name for name in value if name in offered]
+            elif value not in offered:
+                value = field.default
+            if is_tables and field.type != "multiselect" and value not in offered:
+                # More likely than the open table, which the tool has already
+                value = next((name for name in offered if name != self._table), None)
+                value = value or next(iter(offered), None)
+        return replace(field, default=value)
+
+    def _add_row(self, field: FormField, old: "_FieldRow | None" = None):
+        """Show a field at the end of the form, or in place of its old row."""
+        row = self._rows[field.id] = _FieldRow(field)
+        row.input.changed.connect(self._update_visibility)
+        if any(other.table_field == field.id for other in self._fields):
+            row.input.changed.connect(lambda: self._offer_columns(field.id))
+        if old is None:
+            self.form.addWidget(row)
+        else:
+            self.form.replaceWidget(old, row)
+            old.hide()
+            old.deleteLater()
+
+    def _offer_columns(self, table_field: Any):
+        """Another table was picked, so the fields with its columns get other ones."""
+        table = self._rows[table_field].input.value()
+        for field in self._fields:
+            if field.table_field == table_field:
+                old = self._rows[field.id]
+                self._add_row(self._filled(field, {field.id: old.input.value()}, table), old)
         self._update_visibility()
 
     def values(self) -> dict[Any, Any]:

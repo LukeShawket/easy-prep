@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import Any
 
 COLUMNS = "columns"  # as options: the columns of the current table
+TABLES = "tables"  # as options: every table and view, also the live ones of servers
 
 # What a field returns while it is hidden
 EMPTY_VALUES = {"text": "", "textarea": "", "file": "", "folder": "", "checkbox": False}
@@ -24,7 +25,9 @@ class FormField:
     default: Any = None
     required: bool = False
     placeholder: str = ""
-    options: tuple[FieldOption, ...] | str = ()  # COLUMNS, or what can be chosen
+    options: tuple[FieldOption, ...] | str = ()  # COLUMNS, TABLES, or what can be chosen
+    picks_tables: bool = False  # the options are TableChoices
+    table_field: Any = None  # id of the field with the table that COLUMNS are of
     minimum: Any = None
     maximum: Any = None
     step: Any = None
