@@ -1,8 +1,10 @@
 import re
+from collections.abc import Callable
 from pathlib import Path
 import duckdb
 import pandas as pd
 from models.catalog import MAIN_SCHEMA, ListedTable, Relation, quote_name
+from models.db_connection import ImportRequest
 from models.export_request import ExportRequest
 from models.grid import GridContent, GridPage, GridState
 from models.history import Step
@@ -10,6 +12,7 @@ from models.sql_script import SqlScript
 from services.catalog_reader import CatalogReader
 from services.cell_editor import CellEditor
 from services.database_files import DatabaseFiles
+from services.db_connector import DbConnector
 from services.excel_reader import ExcelBook
 from services.export import Exporter
 from services.grid_reader import GridReader
@@ -271,6 +274,37 @@ class WorkSpace:
             "cols": len(col_names),
             "columns": col_names,
         }
+
+    def import_live(
+        self, connector: DbConnector, request: ImportRequest, check: Callable[[], None]
+    ) -> tuple[list[str], list[str]]:
+        """Copy tables of a database outside the app into this one.
+
+        `check` is called between them, and can raise to stop. Returns the names of the new
+        sheets, and a message for every table that could not be copied.
+        """
+        added, problems = [], []
+        with connector.attached_to(self.db, request.connection) as source:
+            for source_schema, table in request.tables:
+                check()
+                schema = request.target_schema or source_schema
+                try:
+                    if schema != MAIN_SCHEMA:
+                        self.create_schema(schema)
+                    name = self._free_name(table, schema)
+                    relation = Relation(self.db_name, schema, name)
+                    self.db.execute(
+                        f"CREATE TABLE {relation.sql_ref} AS "
+                        f"SELECT * FROM {quote_name(source, source_schema, table)}"
+                    )
+                except duckdb.Error as e:
+                    check()
+                    problems.append(f"{source_schema}.{table}: {connector.explain(e)}")
+                else:
+                    added.append(self.add_relation(relation))
+        if added and not self.current_sheet_name:
+            self.select_sheet(added[0])
+        return added, problems
 
     # --- Excel sheets that are read when they are needed ---
 
@@ -724,7 +758,11 @@ class WorkSpace:
 
     def unused_table_name(self, name: str, schema: str = MAIN_SCHEMA) -> str:
         """A free table name made from any text."""
-        base = candidate = _safe_table_name(name)
+        return self._free_name(_safe_table_name(name), schema)
+
+    def _free_name(self, name: str, schema: str) -> str:
+        """The name itself, or with a number if the schema has a table with it."""
+        base = candidate = name
         number = 2
         while self._has_relation(candidate, schema):
             candidate = f"{base}_{number}"

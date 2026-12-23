@@ -375,6 +375,37 @@ QListWidget#CheckList::item:hover {
     background-color: $hover;
 }
 
+QListWidget#CheckList::item:disabled {
+    color: $muted;
+}
+
+QListWidget#CheckList::indicator:disabled {
+    background-color: $hover;
+    border-color: $border;
+}
+
+QListWidget#ConnectionList {
+    background-color: $surface;
+    border: 1px solid $border;
+    border-radius: 6px;
+    padding: 4px;
+    outline: none;
+}
+
+QListWidget#ConnectionList::item {
+    padding: 7px 6px;
+    border-radius: 4px;
+}
+
+QListWidget#ConnectionList::item:hover {
+    background-color: $row_alt;
+}
+
+QListWidget#ConnectionList::item:selected {
+    background-color: $hover;
+    color: $heading;
+}
+
 QComboBox QAbstractItemView {
     background-color: $surface;
     border: 1px solid $border_strong;

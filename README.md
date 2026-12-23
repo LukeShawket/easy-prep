@@ -36,7 +36,8 @@ No interface code, no framework to learn, and nothing to register. Drop a `.py` 
 
 ## Write a plugin
 
-This is the whole plugin from the recording. Save it as `mask_emails.py` and pick it under **Actions > Add Plugins...**:
+This is the whole plugin from the recording. Save it as `mask_emails.py`, open **Actions > Add Plugins...**, pick it with
+**Add Plugin** and press **Apply**:
 
 ```python
 class MaskEmails:
@@ -62,6 +63,8 @@ class MaskEmails:
 
 **That's all of it.** Your plugin is now in the **Actions** menu. To share it, send a teammate
 the file to add the same way. The app keeps its own copy in `apps/`, so add the file again after you change it.
+
+The same window hides tools you don't need from the menu, and removes the ones you added.
 
 ### Use every table, not just the open one
 
@@ -101,6 +104,10 @@ class UnknownCustomers:
 A plugin runs in the background, so the window keeps responding. That also means `start_app` must not
 open windows of its own, for example with PyQt or `plt.show()`: return a DataFrame instead.
 
+From 50,000 rows on, a plugin gets a process of its own, so that even heavy pandas work can't slow down the
+window, and **Cancel** stops it at once. A plugin that uses `db` always runs inside the app, because DuckDB lets
+only one process have a database open.
+
 If a plugin fails, the error goes to the log and the app keeps running. A mistake in the form is reported when you add it, or when the app starts.
 
 **Learn from working examples.** The tools that come with the app are plugins too. Start with
@@ -133,6 +140,20 @@ Drop it on the window and pick the files and Excel sheets you want.
 - **Safe:** you work on copies, and the app won't overwrite the files you import
 - **Private:** no account, no telemetry, no cloud. The usage report on the Home page is counted on your
   own computer, in `.easyprep/usage.json` in your user folder. Delete that file to start over
+
+### Bring in tables from a live database
+
+Press the plug icon to connect to **PostgreSQL**, **MySQL** or **SQLite**, and pick up to 10 tables at a time from
+any of its schemas. They are copied into your workspace.
+
+- **Read-only, always:** Easy Prep can't change anything in the database you connect to
+- Passwords go into your system's own password store, never into a file of the app
+- The first connection of each kind downloads a DuckDB extension, which needs internet access once
+
+### Keep tables apart with schemas
+
+Everything you open goes into `main`, so you never have to think about schemas. If you want them, right-click the
+database and choose **New Schema...**, then pick it when you save a result.
 
 ### Clean and edit without code
 
@@ -217,7 +238,7 @@ a plugin that writes through `db`, which can change your tables directly.
 
 **How big can my files be?**
 Browsing, filtering and SQL handle millions of rows, because only the rows on screen are held in memory.
-A plugin or a query result is held in memory whole, so very large ones need enough of it.
+A query result, and the table a plugin works on, are held in memory whole, so very large ones need enough of it.
 An Excel sheet shows its first 100 rows right away, and loads the rest when you need it.
 
 **Does it change my original files?**
@@ -237,6 +258,7 @@ Easy Prep is young, and early feedback makes the biggest difference.
 - **Like it?** A star helps other people find it.
 
 To run the tests: `python -m unittest discover -s tests -t .`
+(those for PostgreSQL and MySQL need a server: see `tests/test_connections.py`)
 To measure memory use: `python tools/profile_memory.py` (needs `pip install psutil`)
 
 ## License

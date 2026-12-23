@@ -14,8 +14,9 @@ from controllers.grid_controller import GridController
 from controllers.log_controller import LogController
 from controllers.result_controller import ResultController
 from controllers.usage_controller import UsageController
-from models.catalog import DatabaseNode, Relation
+from models.catalog import MAIN_SCHEMA, DatabaseNode, Relation
 from models.completion import SchemaSnapshot
+from models.db_connection import ImportRequest
 from models.export_request import ExportRequest
 from models.grid import GridContent
 from models.import_item import ImportItem
@@ -29,6 +30,7 @@ from models.workspace import WorkSpace
 from services.cancellation import Cancellation, TaskCancelled
 from services.catalog_reader import CatalogReader
 from services.database_files import DatabaseFiles
+from services.db_connector import DbConnector
 from services.export import Exporter, ExportTable
 from services.parser import Parser
 from services.print_html import PrintHtml
@@ -44,6 +46,7 @@ from services.plugin_schema import PluginSchema
 from services.when import when_text
 from views.add_sheet_dialog import AddSheetDialog
 from views.confirm_dialog import ConfirmDialog
+from views.connections_window import ConnectionsWindow
 from views.export_dialog import ExportDialog, TableExportDialog
 from views.import_dialog import ImportDialog
 from views.message_dialog import MessageDialog
@@ -89,6 +92,7 @@ class AppController:
         self.tool_result = ResultController(
             window, databases, self.log, dash.tool_page, lambda work_space: work_space.tool_result
         )
+        self.connector = DbConnector()
         self.usage = usage
         self.usage_time = UsageController(
             window, usage, lambda: self._plugin.b_name if self._plugin else None
@@ -122,6 +126,7 @@ class AppController:
         tb.btn_print.clicked.connect(self.open_print_dialog)
         tb.btn_add_plugins.clicked.connect(self.open_plugins_window)
         tb.btn_settings.clicked.connect(self.open_settings)
+        tb.btn_connect_db.clicked.connect(self.open_connections)
 
         # Queued, so the program the files come from doesn't wait for our dialogs
         self.win.paths_dropped.connect(self.open_dropped, Qt.ConnectionType.QueuedConnection)
@@ -470,6 +475,7 @@ class AppController:
         self.worker.wait(self.CLOSE_WAIT_MS)
         for work_space in work_spaces:
             work_space.cleanup()
+        self.connector.close()
 
     def _add_workspace(self, work_space: WorkSpace, sources: list[str] | None = None):
         """List a database that was just opened, and switch to it.
@@ -763,6 +769,69 @@ class AppController:
     def _show_import(self):
         self.data.show(self.work_space.data.content)
         self.refresh_catalog()
+
+    # --- Import from a database outside the app ---
+
+    def open_connections(self):
+        """Manage connections, and import the tables that the user picks from one."""
+        if self._is_busy:
+            return
+        # As with dropped files: a workspace gets them added, and Home opens a new one
+        work_space = self.work_space
+        is_new = work_space.db is None or (
+            self.win.stack.currentWidget() is not self.win.dashboard_page
+        )
+        schemas = [MAIN_SCHEMA] if is_new else work_space.schemas()
+        window = ConnectionsWindow(self.connector, self.worker, schemas, self.win)
+        if window.exec() and window.request is not None:
+            self._import_live(window.request, WorkSpace() if is_new else work_space, is_new)
+
+    def _import_live(self, request: ImportRequest, work_space: WorkSpace, is_new: bool):
+        """Copy tables of a connected database into a workspace."""
+        cancellation = Cancellation(work_space.interrupt)
+        name = self.databases.unused_name(WorkSpace.DEFAULT_DB_NAME)
+        count = len(request.tables)
+        if is_new:
+            self._opening = work_space
+
+        def check():
+            cancellation.check()
+            if work_space.is_stopped:
+                raise InterruptedError("the app is closing")
+
+        def work():
+            if is_new:
+                work_space.create_temporary(name)
+            return work_space.import_live(self.connector, request, check)
+
+        def on_loaded(result):
+            added, problems = result
+            self.usage.add_run(IMPORT, count=len(added))
+            self.usage.add_failure(IMPORT, count=len(problems))
+            if not is_new:
+                self._show_import()
+            elif added:
+                self._add_workspace(work_space)
+            else:
+                work_space.cleanup()
+            self.log.info(f"Imported {len(added)} table(s) from {request.connection.name}")
+            self._report_import(work_space, problems)
+
+        def on_failed(error: Exception):
+            self.usage.add_failure(IMPORT, error, count)
+            if is_new:
+                work_space.cleanup()
+            else:
+                self._show_import()  # some may have been copied before it stopped
+
+        self._run_alone(
+            work,
+            on_loaded,
+            on_failed,
+            f"Importing {count} table(s) from {request.connection.name}...",
+            failure_text="Could not import: ",
+            cancellation=cancellation,
+        )
 
     # --- Workspace Actions ---
 

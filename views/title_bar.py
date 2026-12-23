@@ -80,6 +80,9 @@ class CustomTitleBar(WindowTitleBar):
         self.act_import_files, self.act_import_folder = self._add_menu(
             self.btn_import, "Files...", "Folder..."
         )
+        self.btn_connect_db = IconButton(
+            "plug", "Connect DB: import tables from PostgreSQL, MySQL or SQLite"
+        )
         self.btn_recent = IconButton("history", "Open the last file or database again")
         self.btn_export = IconButton("file-output", "Export data or logs")
         self.act_export_data, self.act_export_logs = self._add_menu(
@@ -96,6 +99,7 @@ class CustomTitleBar(WindowTitleBar):
             self.btn_back,
             self.btn_open,
             self.btn_import,
+            self.btn_connect_db,
             self.btn_recent,
             self.btn_export,
             self.btn_print,

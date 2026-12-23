@@ -5,3 +5,4 @@ duckdb==2.0.0
 openpyxl==3.1.5  # .xlsx import/export
 xlrd==2.0.2      # .xls import
 pyarrow==27.0.0  # .parquet export
+keyring==25.7.0  # passwords of database connections
