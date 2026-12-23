@@ -241,11 +241,11 @@ class MainTest(ClickTestCase):
         code = (
             "import app, main\n"
             "from PyQt6.QtCore import QTimer\n"
-            "show = app.EasyPrepWindow.open\n"
+            "show = app.RetlikWindow.open\n"
             "def open(window):\n"
             "    show(window)\n"
             "    QTimer.singleShot(300, lambda: print(window.isVisible(), window.close()))\n"
-            "app.EasyPrepWindow.open = open\n"
+            "app.RetlikWindow.open = open\n"
             "main.main()\n"
         )
         done = subprocess.run(

@@ -8,9 +8,9 @@ from views.settings_window import SettingsWindow
 
 class StartupTest(AppTestCase):
     def restart(self):
-        from app import EasyPrepWindow
+        from app import RetlikWindow
 
-        window = EasyPrepWindow()
+        window = RetlikWindow()
         self.addCleanup(window.close)
         window.open()
         qt_app.processEvents()

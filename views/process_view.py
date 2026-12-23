@@ -44,6 +44,7 @@ class ProcessView(QWidget):
     """The form of a tool, centered on the page. Lists the tools until one is chosen."""
 
     tool_selected = pyqtSignal(str)
+    form_changed = pyqtSignal()  # another tool was chosen, or none is now
 
     FORM_WIDTH = 640
 
@@ -52,6 +53,7 @@ class ProcessView(QWidget):
         self._fields: list[FormField] = []
         self._rows: dict[Any, _FieldRow] = {}
         self._columns: list[str] = []
+        self.has_form = False  # a tool is chosen
         self._build_ui()
 
     def _build_ui(self):
@@ -117,6 +119,8 @@ class ProcessView(QWidget):
             row = RowButton("zap", name, " ".join(description.split()), f"Open {name}")
             row.clicked.connect(lambda _, chosen=name: self.tool_selected.emit(chosen))
             self.form.addWidget(row)
+        self.has_form = False
+        self.form_changed.emit()
 
     def show_form(self, title: str, description: str, fields: list[FormField]):
         """Show a tool's fields. set_table() says what those that offer columns list."""
@@ -124,6 +128,8 @@ class ProcessView(QWidget):
         self._fields = fields
         self.form.setSpacing(20)
         self.reset_form()
+        self.has_form = True
+        self.form_changed.emit()
 
     def set_table(self, name: str, columns: list[str]):
         """Fit the form to the table that the tool would run on, keeping what is filled in."""

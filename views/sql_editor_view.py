@@ -9,6 +9,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 
+from models.brand import APP_NAME
 from models.completion import CompletionItem
 from services.sql_tokenizer import SQLTokenizer
 from views.code_editor import CodeEditor
@@ -60,7 +61,7 @@ class SQLEditor(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Easy Prep — SQL Editor")
+        self.setWindowTitle(f"{APP_NAME} — SQL Editor")
         self.resize(720, 280)
         self._build_ui()
 

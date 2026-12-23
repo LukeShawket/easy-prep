@@ -8,7 +8,7 @@ from views.main_window import MainWindow
 from views.theme import theme_manager
 
 
-class EasyPrepWindow(MainWindow):
+class RetlikWindow(MainWindow):
     """The app: its window, put together with everything behind it."""
 
     def __init__(self):

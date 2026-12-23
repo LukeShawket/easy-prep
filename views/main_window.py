@@ -9,7 +9,9 @@ from PyQt6.QtWidgets import (
     QStatusBar,
 )
 from PyQt6.QtCore import QEvent, Qt, pyqtSignal
+from PyQt6.QtGui import QIcon
 
+from models.brand import APP_ICON, APP_NAME
 from views.dashboard_view import DashboardView
 from views.home_view import HomeView
 from views.log_bar import LogBar
@@ -23,7 +25,8 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Easy Prep")
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(QIcon(str(APP_ICON)))
         self.resize(1280, 820)
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
         self.setAcceptDrops(True)

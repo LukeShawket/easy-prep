@@ -1,3 +1,6 @@
+from models.brand import APP_NAME
+
+
 class PasswordStore:
     """Keeps passwords in the system's own store, such as the Windows Credential Manager.
 
@@ -5,7 +8,8 @@ class PasswordStore:
     written to a file of the app.
     """
 
-    SERVICE = "Easy Prep"
+    SERVICE = APP_NAME
+    OLD_SERVICE = "Easy Prep"  # what the app was called when it saved earlier passwords
 
     def __init__(self):
         self._unsaved: dict[str, str] = {}

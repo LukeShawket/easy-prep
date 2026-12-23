@@ -1,7 +1,8 @@
 from PyQt6.QtWidgets import QWidget, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QAction
+from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtGui import QAction, QIcon
 
+from models.brand import APP_ICON, APP_NAME
 from views.icons import IconButton
 
 
@@ -9,7 +10,6 @@ class WindowTitleBar(QWidget):
     """Replaces the native title bar: shows a title, drags and closes the window."""
 
     HEIGHT = 40
-    TITLE_STYLE = "WindowTitle"
 
     def __init__(self, parent_window, title: str):
         super().__init__(parent_window)
@@ -22,9 +22,7 @@ class WindowTitleBar(QWidget):
         layout.setContentsMargins(16, 0, 8, 0)
         layout.setSpacing(4)
 
-        title_label = QLabel(title)
-        title_label.setObjectName(self.TITLE_STYLE)
-        layout.addWidget(title_label)
+        layout.addWidget(self._make_title(title))
 
         self._add_controls(layout)
 
@@ -34,6 +32,11 @@ class WindowTitleBar(QWidget):
         self.btn_close.setAutoDefault(False)
         self.btn_close.clicked.connect(self.win.close)
         layout.addWidget(self.btn_close)
+
+    def _make_title(self, title: str) -> QLabel:
+        label = QLabel(title)
+        label.setObjectName("WindowTitle")
+        return label
 
     def _add_controls(self, layout: QHBoxLayout):
         """Fill the space between the title and the close button."""
@@ -48,13 +51,23 @@ class WindowTitleBar(QWidget):
 
 
 class CustomTitleBar(WindowTitleBar):
-    """Main window title bar, which also holds the app's main actions."""
+    """Main window title bar: the app's icon, and its main actions."""
 
     HEIGHT = 48
-    TITLE_STYLE = "AppTitle"
+    ICON_SIZE = 28
 
     def __init__(self, parent_window):
-        super().__init__(parent_window, "Easy Prep")
+        super().__init__(parent_window, APP_NAME)
+
+    def _make_title(self, title: str) -> QLabel:
+        label = QLabel()
+        label.setObjectName("AppIcon")
+        label.setPixmap(QIcon(str(APP_ICON)).pixmap(QSize(self.ICON_SIZE, self.ICON_SIZE), 3.0))
+        label.setFixedSize(self.ICON_SIZE, self.ICON_SIZE)
+        label.setScaledContents(True)
+        label.setToolTip(title)
+        label.setAccessibleName(title)
+        return label
 
     def _add_controls(self, layout: QHBoxLayout):
         layout.addSpacing(12)

@@ -121,7 +121,7 @@ class LogController:
         path, _ = QFileDialog.getSaveFileName(
             self.win,
             "Export Logs and Errors",
-            str(Path.home() / "Downloads" / "easy_prep_log.txt"),
+            str(Path.home() / "Downloads" / "retlik_log.txt"),
             "Text File (*.txt);;JSON File (*.json)",
         )
         if not path:

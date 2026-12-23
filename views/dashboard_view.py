@@ -93,7 +93,16 @@ class DashboardView(QWidget):
         )
 
         action_bar.addWidget(self.tabs)
-        action_bar.addSpacing(8)
+        action_bar.addStretch()
+        for btn in (self.btn_undo, self.btn_redo, self.btn_save):
+            action_bar.addWidget(btn)
+
+        # A row of their own, so that they can't make the window or the tree narrower
+        self.view_bar = QWidget()
+        self.view_bar.setObjectName("FormInput")
+        view_buttons = QHBoxLayout(self.view_bar)
+        view_buttons.setContentsMargins(0, 0, 0, 0)
+        view_buttons.setSpacing(6)
         for btn in (
             self.btn_actions,
             self.btn_run,
@@ -102,13 +111,11 @@ class DashboardView(QWidget):
             self.btn_save_sql,
             self.btn_clear,
         ):
-            action_bar.addWidget(btn)
-
-        action_bar.addStretch()
-        for btn in (self.btn_undo, self.btn_redo, self.btn_save):
-            action_bar.addWidget(btn)
+            view_buttons.addWidget(btn)
+        view_buttons.addStretch()
 
         center_layout.addLayout(action_bar)
+        center_layout.addWidget(self.view_bar)
 
         self.center_stack = QStackedWidget()  # in the order of the tabs
 
@@ -124,6 +131,7 @@ class DashboardView(QWidget):
         for page in (self.table_view, self.schema_page, self.sql_page, self.tool_page):
             self.center_stack.addWidget(page)
         self.process_view.tool_selected.connect(self.action_selected)
+        self.process_view.form_changed.connect(self._sync_action_bar)
 
         self.center_stack.currentChanged.connect(lambda _: self._sync_action_bar())
         self._sync_action_bar()
@@ -156,13 +164,15 @@ class DashboardView(QWidget):
         is_sql = self.is_sql_view()
         is_plugin = self.is_tool_view()
 
+        has_form = is_plugin and self.process_view.has_form
+        self.view_bar.setVisible(is_sql or is_plugin)
         self.btn_actions.setVisible(is_plugin)
-        self.btn_run.setVisible(is_sql or is_plugin)
+        self.btn_run.setVisible(is_sql or has_form)
         self.btn_run.setToolTip(RUN_SQL_TIP if is_sql else RUN_TOOL_TIP)
         self.btn_format_sql.setVisible(is_sql)
         self.btn_load_sql.setVisible(is_sql)
         self.btn_save_sql.setVisible(is_sql)
-        self.btn_clear.setVisible(is_plugin)
+        self.btn_clear.setVisible(has_form)
 
     def show_undo_state(self, undo_label: str, redo_label: str):
         """Say what the undo and redo buttons would do. "" disables a button."""

@@ -1,10 +1,12 @@
 <div align="center">
 
-# Easy Prep
+<img width="96" alt="" src="assets/app-icon.png" />
+
+# Retlik
 
 ### Turn your Python scripts into tools your team can click.
 
-Write one small Python class. Easy Prep gives it a form, your data, a results table and an export button.<br/>
+Write one small Python class. Retlik gives it a form, your data, a results table and an export button.<br/>
 Around it is a free desktop app for messy CSV, Excel, JSON and Parquet files, with full SQL built in.
 
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
@@ -18,14 +20,14 @@ Around it is a free desktop app for messy CSV, Excel, JSON and Parquet files, wi
 
 </div>
 
-## Why Easy Prep?
+## Why Retlik?
 
 You wrote a script that fixes the monthly export. It works, but only for you. Everyone else sends you
 the file and waits, because running it means a terminal, a file path and a setting on line 12.
 
-**With Easy Prep, that script becomes a button.** You write the part that matters, and the app does the rest:
+**With Retlik, that script becomes a button.** You write the part that matters, and the app does the rest:
 
-| You write | Easy Prep takes care of |
+| You write | Retlik takes care of |
 | :--- | :--- |
 | A list of the inputs you need | The form, with column pickers, sliders, dates and required fields |
 | A function that takes a table and returns one | Opening CSV, Excel, JSON, Parquet and DuckDB files |
@@ -134,7 +136,7 @@ your own tables and columns as you type.
 
 Drop it on the window and pick the files and Excel sheets you want.
 
-<img width="100%" alt="Dropping a folder onto Easy Prep, choosing files, and filtering the orders table" src="docs/images/import.gif" />
+<img width="100%" alt="Dropping a folder onto Retlik, choosing files, and filtering the orders table" src="docs/images/import.gif" />
 
 - **Quick:** a 10-million-row CSV (411 MB) opened in under 2 seconds on our development PC
 - **Safe:** you work on copies, and the app won't overwrite the files you import
@@ -146,7 +148,7 @@ Drop it on the window and pick the files and Excel sheets you want.
 Press the plug icon to connect to **PostgreSQL**, **MySQL** or **SQLite**, and pick up to 10 tables at a time from
 any of its schemas. They are copied into your workspace.
 
-- **Read-only, always:** Easy Prep can't change anything in the database you connect to
+- **Read-only, always:** Retlik can't change anything in the database you connect to
 - Passwords go into your system's own password store, never into a file of the app
 - The first connection of each kind downloads a DuckDB extension, which needs internet access once
 
@@ -172,11 +174,11 @@ database and choose **New Schema...**, then pick it when you save a result.
 
 | Dark | Light |
 | :---: | :---: |
-| <img alt="Easy Prep in the dark theme" src="docs/images/dark.png" /> | <img alt="Easy Prep in the light theme" src="docs/images/light.png" /> |
+| <img alt="Retlik in the dark theme" src="docs/images/dark.png" /> | <img alt="Retlik in the light theme" src="docs/images/light.png" /> |
 
 ## Who is it for?
 
-| You are... | Easy Prep gives you... |
+| You are... | Retlik gives you... |
 | :--- | :--- |
 | **The team's Python person** | A way to hand over scripts as tools, without building an interface |
 | **A data or business analyst** | One place to combine, check and clean files, and to automate what you repeat |
@@ -190,8 +192,8 @@ You need [Python 3.12 or newer](https://www.python.org/downloads/) and [Git](htt
 **Windows**
 
 ```powershell
-git clone https://github.com/LukeShawket/easy-prep.git
-cd easy-prep
+git clone https://github.com/LukeShawket/retlik.git
+cd retlik
 python -m venv venv
 venv\Scripts\python -m pip install -r requirements.txt
 venv\Scripts\python main.py
@@ -200,8 +202,8 @@ venv\Scripts\python main.py
 **macOS and Linux**
 
 ```bash
-git clone https://github.com/LukeShawket/easy-prep.git
-cd easy-prep
+git clone https://github.com/LukeShawket/retlik.git
+cd retlik
 python3 -m venv venv
 venv/bin/python -m pip install -r requirements.txt
 venv/bin/python main.py
@@ -209,8 +211,8 @@ venv/bin/python main.py
 
 Then drop a file on the window. That's it.
 
-> Easy Prep is developed and tested on Windows. Its building blocks also run on macOS and Linux,
-> but we haven't tested it there yet. If you try it, [tell us how it went](https://github.com/LukeShawket/easy-prep/issues).
+> Retlik is developed and tested on Windows. Its building blocks also run on macOS and Linux,
+> but we haven't tested it there yet. If you try it, [tell us how it went](https://github.com/LukeShawket/retlik/issues).
 
 ### Your first five minutes
 
@@ -250,11 +252,11 @@ Imported files open in a temporary database. Press the save icon above the datab
 
 ## Help shape it
 
-Easy Prep is young, and early feedback makes the biggest difference.
+Retlik is young, and early feedback makes the biggest difference.
 
 - **Built a useful plugin?** Send a pull request and share it.
-- **Tired of a repetitive data task?** [Open an issue](https://github.com/LukeShawket/easy-prep/issues) and describe it. It may make a good plugin.
-- **Found a bug?** [Report it](https://github.com/LukeShawket/easy-prep/issues). In the app, *Export > Logs and Errors* saves the details. It can include file names and queries, so check it before you post it.
+- **Tired of a repetitive data task?** [Open an issue](https://github.com/LukeShawket/retlik/issues) and describe it. It may make a good plugin.
+- **Found a bug?** [Report it](https://github.com/LukeShawket/retlik/issues). In the app, *Export > Logs and Errors* saves the details. It can include file names and queries, so check it before you post it.
 - **Like it?** A star helps other people find it.
 
 To run the tests: `python -m unittest discover -s tests -t .`

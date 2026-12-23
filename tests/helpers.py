@@ -28,14 +28,14 @@ class AppTestCase(unittest.TestCase):
             self.addCleanup(self._restore, name, old)
             os.environ[name] = str(self.folder / "home")
 
-        from app import EasyPrepWindow
+        from app import RetlikWindow
 
         # The window that asks what to import: everything, unless a test says otherwise
         patch = mock.patch("views.import_dialog.ImportDialog.exec", return_value=True)
         self.import_dialog = patch.start()
         self.addCleanup(patch.stop)
 
-        self.window = EasyPrepWindow()
+        self.window = RetlikWindow()
         self.window.show()
         self.addCleanup(self.window.close)
         self.controller = self.window.controller

@@ -75,13 +75,13 @@ def main():
 
         from PyQt6.QtWidgets import QApplication
 
-        from app import EasyPrepWindow
+        from app import RetlikWindow
         from views.import_dialog import ImportDialog
 
         ImportDialog.exec = lambda dialog: True  # import everything
         qt_app = QApplication([])
         meter = Meter()
-        window = EasyPrepWindow()
+        window = RetlikWindow()
         window.show()
         controller = window.controller
 

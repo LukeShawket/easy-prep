@@ -138,11 +138,8 @@ QPushButton#WinClose:hover {
     color: $on_accent;
 }
 
-QLabel#AppTitle {
+QLabel#AppIcon {
     background: transparent;
-    font-size: 22px;
-    font-weight: bold;
-    color: $heading;
 }
 
 QPushButton {

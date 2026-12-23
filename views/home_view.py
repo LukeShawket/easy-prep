@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 
+from models.brand import APP_NAME
 from views.icons import IconButton, IconLabel
 from views.row_button import RowButton
 from views.usage_report import UsageReport
@@ -33,7 +34,7 @@ class HomeView(QWidget):
         hero.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hero.setSpacing(6)
 
-        title = QLabel("Easy Prep")
+        title = QLabel(APP_NAME)
         title.setObjectName("HeroTitle")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
