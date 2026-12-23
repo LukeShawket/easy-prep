@@ -19,6 +19,7 @@ NODE_ROLE = Qt.ItemDataRole.UserRole
 # Kind of node -> icon
 ICONS = {
     "database": "database",
+    "schema": "layers",
     "folder": "folder",
     "table": "table",
     "view": "eye",
@@ -29,7 +30,7 @@ ICONS = {
 
 
 class DatabasePanel(QFrame):
-    """Tree of the open databases, with the tables and views of the active one."""
+    """Tree of the open databases, with the schemas, tables and views of the active one."""
 
     open_requested = pyqtSignal(object)  # Relation
     query_requested = pyqtSignal(object)  # Relation
@@ -41,6 +42,7 @@ class DatabasePanel(QFrame):
     info_requested = pyqtSignal()
     save_requested = pyqtSignal()
     schema_requested = pyqtSignal(object)  # Relation
+    new_schema_requested = pyqtSignal()
     rename_requested = pyqtSignal()
     create_requested = pyqtSignal()
     drop_requested = pyqtSignal(int)  # key of any database
@@ -225,6 +227,9 @@ class DatabasePanel(QFrame):
         menu.addAction(themed_icon("info"), "DB Info", switch_first(self.info_requested))
         if node.is_temp:
             menu.addAction(themed_icon("save"), "Save DB", switch_first(self.save_requested))
+        menu.addAction(
+            themed_icon("layers"), "New Schema...", switch_first(self.new_schema_requested)
+        )
         menu.addAction(themed_icon("pencil"), "Rename", switch_first(self.rename_requested))
         menu.addAction(
             themed_icon("plus"), "Create New DB", lambda: self.create_requested.emit()
@@ -258,6 +263,11 @@ class DatabasePanel(QFrame):
                 themed_icon("file-output"),
                 "Export...",
                 lambda: self.export_requested.emit(node.relation),
+            )
+            menu.addSeparator()
+        if node.kind == "schema":
+            menu.addAction(
+                themed_icon("layers"), "New Schema...", lambda: self.new_schema_requested.emit()
             )
             menu.addSeparator()
         if node.kind not in ("folder", "rows"):

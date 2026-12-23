@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+MAIN_SCHEMA = "main"  # where tables go unless the user says otherwise
+
 
 def quote_name(*parts: str) -> str:
     """SQL identifier such as "schema"."table", safe for any characters."""
@@ -29,7 +31,7 @@ class ListedTable(NamedTuple):
 
 @dataclass
 class CatalogNode:
-    """One entry in the database tree, such as a folder, a table or a column."""
+    """One entry in the database tree, such as a schema, a table or a column."""
 
     kind: str
     name: str

@@ -26,7 +26,7 @@ class DropTableTest(AppTestCase):
     def drop(self, name: str, answer: bool = True, action: str = "Drop Table..."):
         """Right-click a table in the tree and choose to drop it."""
         self.panel.tree.expandAll()
-        item = next(item for path, item in self.panel._walk() if path[-1] == name and len(path) == 3)
+        item = next(item for path, item in self.panel._walk() if path[-1] == name and len(path) == 4)
 
         def choose(menu, *_):
             next(a for a in menu.actions() if a.text() == action).trigger()
@@ -40,7 +40,7 @@ class DropTableTest(AppTestCase):
         asked.assert_called_once()
 
     def names(self) -> list[str]:
-        return [path[2] for path, _ in self.panel._walk() if len(path) == 3]
+        return [path[3] for path, _ in self.panel._walk() if len(path) == 4]
 
     def test_cancel_changes_nothing(self):
         self.drop("sales", answer=False)

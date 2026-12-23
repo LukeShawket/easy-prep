@@ -2,11 +2,12 @@ import re
 from pathlib import Path
 import duckdb
 import pandas as pd
-from models.catalog import ListedTable, Relation, quote_name
+from models.catalog import MAIN_SCHEMA, ListedTable, Relation, quote_name
 from models.export_request import ExportRequest
 from models.grid import GridContent, GridPage, GridState
 from models.history import Step
 from models.sql_script import SqlScript
+from services.catalog_reader import CatalogReader
 from services.cell_editor import CellEditor
 from services.database_files import DatabaseFiles
 from services.excel_reader import ExcelBook
@@ -192,9 +193,33 @@ class WorkSpace:
                 "columns": col_names,
             }
 
+        for relation in self.tables():
+            if relation.schema != MAIN_SCHEMA:
+                self.add_relation(relation)
+
         self.sheet_count = len(self.entries)
         if self.entries:
             self.select_sheet(next(iter(self.entries)))
+
+    # --- Schemas ---
+
+    def schemas(self) -> list[str]:
+        """The schemas of the database, "main" first."""
+        return CatalogReader.schemas(self.db, self.db_name)
+
+    def create_schema(self, name: str):
+        self.db.execute(f"CREATE SCHEMA IF NOT EXISTS {quote_name(self.db_name, name)}")
+
+    def schema_name_error(self, name: str) -> str:
+        """Why a new schema can't have this name, or "" if it can."""
+        if error := self.database_name_error(name):
+            return error
+        taken = {schema.lower() for schema in self.schemas()}
+        if name.lower() in taken | {"information_schema", "pg_catalog", "temp"}:
+            return f'"{name}" already exists. Pick another name.'
+        if name.lower() == self.db_name.lower():  # SQL couldn't tell which one is meant
+            return "The database already has this name. Pick another one."
+        return ""
 
     def import_files(
         self, paths: list[str], chosen_sheets: dict[str, list[str]] | None = None
@@ -677,33 +702,46 @@ class WorkSpace:
         if sheet == self.current_sheet_name:
             self.current_columns = columns
 
-    def _has_relation(self, name: str) -> bool:
-        return name in self.entries or self._scalar(
+    def _has_relation(self, name: str, schema: str) -> bool:
+        if schema == MAIN_SCHEMA and name in self.entries:
+            return True
+        # A temporary table would hide one in "main" with the same name
+        count = self.db.execute(
             "SELECT COUNT(*) FROM information_schema.tables "
-            f"WHERE table_schema = 'main' AND lower(table_name) = '{name.lower()}'"
-        ) > 0
+            "WHERE lower(table_name) = lower(?) AND lower(table_schema) = lower(?) "
+            "AND table_catalog IN (?, 'temp')",
+            [name, schema, self.db_name],
+        ).fetchall()[0][0]
+        return count > 0
 
-    def saved_name_error(self, name: str) -> str:
+    def saved_name_error(self, name: str, schema: str = MAIN_SCHEMA) -> str:
         """Why a new table can't be saved under this name, or "" if it can."""
         table_name = _safe_table_name(name)
-        if self._has_relation(table_name):
-            return f'"{table_name}" already exists. Pick another name.'
+        if self._has_relation(table_name, schema):
+            where = "" if schema == MAIN_SCHEMA else f' in "{schema}"'
+            return f'"{table_name}" already exists{where}. Pick another name.'
         return ""
 
-    def unused_table_name(self, name: str) -> str:
+    def unused_table_name(self, name: str, schema: str = MAIN_SCHEMA) -> str:
         """A free table name made from any text."""
         base = candidate = _safe_table_name(name)
         number = 2
-        while self._has_relation(candidate):
+        while self._has_relation(candidate, schema):
             candidate = f"{base}_{number}"
             number += 1
         return candidate
 
-    def add_saved_sheet(self, name: str, df: pd.DataFrame) -> str:
+    def add_saved_sheet(self, name: str, df: pd.DataFrame, schema: str = MAIN_SCHEMA) -> str:
+        """Save rows as a new table. Returns the name of its sheet."""
         table_name = _safe_table_name(name)
+        relation = Relation(self.db_name, schema, table_name)
         self.db.register("_tmp_save", df)
-        self.db.execute(f'CREATE OR REPLACE TABLE "{table_name}" AS SELECT * FROM _tmp_save')
-        self.db.unregister("_tmp_save")
+        try:
+            self.db.execute(f"CREATE TABLE {relation.sql_ref} AS SELECT * FROM _tmp_save")
+        finally:
+            self.db.unregister("_tmp_save")
+        if schema != MAIN_SCHEMA:
+            return self.add_relation(relation)
 
         self.entries[table_name] = {
             "path": None,

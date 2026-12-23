@@ -139,6 +139,7 @@ class AppController:
         dash.db_panel.refresh_requested.connect(self.refresh_catalog)
         dash.db_panel.info_requested.connect(self.data.show_database_info)
         dash.db_panel.schema_requested.connect(self.data.show_table_schema)
+        dash.db_panel.new_schema_requested.connect(self.create_schema)
         dash.db_panel.rename_requested.connect(self.rename_database)
         dash.db_panel.select_requested.connect(self.select_database)
         dash.db_panel.save_requested.connect(self.save_database_dialog)
@@ -589,6 +590,31 @@ class AppController:
             MessageDialog.show_message(self.win, "Could Not Create Database", str(e))
             return
         self._add_workspace(work_space)
+
+    def create_schema(self):
+        """Add an empty schema to the active database."""
+        work_space = self.work_space
+        if work_space.db is None:
+            return
+        dialog = NameDialog(
+            "New Schema",
+            f"A schema is a group of tables inside {work_space.db_name}. "
+            "Tables with the same name can be in different schemas.",
+            ok_text="Create",
+            placeholder="e.g. reporting",
+            find_error=work_space.schema_name_error,
+            parent=self.win,
+        )
+        if not dialog.exec():
+            return
+        try:
+            work_space.create_schema(dialog.name)
+        except duckdb.Error as e:
+            self.log.error(f"Could not create the schema: {short_error(e)}", e)
+            MessageDialog.show_message(self.win, "Could Not Create Schema", short_error(e))
+            return
+        self.refresh_catalog()
+        self.log.info(f"Created schema {dialog.name}")
 
     def drop_database(self, key: int):
         """Delete an open database, after the user confirmed it."""
@@ -1232,13 +1258,22 @@ class AppController:
             self.log.warning("Nothing to save — there are no rows here.")
             return
 
+        work_space = self.work_space
         dialog = AddSheetDialog(
-            find_error=self.work_space.saved_name_error,
-            default_name=self.work_space.unused_table_name(self._suggested_name(grid, "_copy")),
+            find_error=work_space.saved_name_error,
+            default_name=work_space.unused_table_name(self._suggested_name(grid, "_copy")),
+            schemas=work_space.schemas(),
             parent=self.win,
         )
         if dialog.exec():
-            table_name = self.work_space.add_saved_sheet(dialog.name, df)
+            try:
+                table_name = self.run_and_wait(
+                    lambda: work_space.add_saved_sheet(dialog.name, df, dialog.schema),
+                    f"Saving {dialog.name}...",
+                )
+            except (OSError, ValueError, duckdb.Error) as e:
+                self.log.error(f"Could not save the table: {short_error(e)}", e)
+                return
             if grid is self.data:
                 self.data.show_sheet(table_name)
             self.refresh_catalog()

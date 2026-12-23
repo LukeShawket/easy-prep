@@ -161,7 +161,7 @@ class LazySheetsTest(ExcelTestCase):
             {table.name for table in self.controller._schema.tables},
             {"orders", "stores", "refunds"},
         )
-        names = [path[-1] for path, _ in self.window.dashboard_page.db_panel._walk() if len(path) == 3]
+        names = [path[-1] for path, _ in self.window.dashboard_page.db_panel._walk() if len(path) == 4]
         self.assertCountEqual(names, ["orders", "stores", "refunds"])
 
 

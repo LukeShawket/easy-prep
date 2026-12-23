@@ -7,7 +7,7 @@ import pandas as pd
 import pyarrow as pa
 from duckdb import DuckDBPyConnection
 
-from models.catalog import quote_name
+from models.catalog import MAIN_SCHEMA, quote_name
 from services.csv_files import CsvFiles
 from services.excel_reader import ColumnKinds, ExcelBook
 from services.parser import Parser
@@ -64,9 +64,14 @@ class TableImporter:
             )
         return ""
 
+    @classmethod
+    def _create_from_file(cls, db, table_name: str, reader: str, path: str):
+        db.execute(f"CREATE TABLE {cls._ref(table_name)} AS SELECT * FROM {reader}", [path])
+
     @staticmethod
-    def _create_from_file(db, table_name: str, reader: str, path: str):
-        db.execute(f"CREATE TABLE {quote_name(table_name)} AS SELECT * FROM {reader}", [path])
+    def _ref(table_name: str) -> str:
+        """Files always go into the main schema, also after the user's SQL chose another one."""
+        return quote_name(MAIN_SCHEMA, table_name)
 
     # --- CSV ---
 
@@ -152,7 +157,7 @@ class TableImporter:
             raise ValueError("there is no data in it")
         db.register(cls._FRAME, frame)
         try:
-            db.execute(f"CREATE TABLE {quote_name(table_name)} AS SELECT * FROM {cls._FRAME}")
+            db.execute(f"CREATE TABLE {cls._ref(table_name)} AS SELECT * FROM {cls._FRAME}")
         finally:
             db.unregister(cls._FRAME)
 
@@ -163,7 +168,7 @@ class TableImporter:
         cls, db, table_name: str, path: str, sheet_name: str, is_stopped: Callable[[], bool] | None
     ):
         """Copy a sheet in blocks, so that only one block of rows is in memory at a time."""
-        staging = quote_name(cls._EXCEL_ROWS)
+        staging = cls._ref(cls._EXCEL_ROWS)
         with ExcelBook(path) as book:
             sheet = book.sheet(sheet_name)
             if sheet.is_empty:
@@ -185,7 +190,7 @@ class TableImporter:
                     for i, (kind, name) in enumerate(zip(kinds, sheet.names()))
                 )
                 db.execute(
-                    f"CREATE TABLE {quote_name(table_name)} AS SELECT {columns} FROM {staging}"
+                    f"CREATE TABLE {cls._ref(table_name)} AS SELECT {columns} FROM {staging}"
                 )
             finally:
                 db.execute(f"DROP TABLE IF EXISTS {staging}")

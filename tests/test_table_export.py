@@ -28,7 +28,7 @@ class TableExportTest(AppTestCase):
     def export(self, table: str, extension: str, folder=None, name=None, header=True):
         """Right-click a table in the tree, choose Export, and fill in the real dialog."""
         self.panel.tree.expandAll()
-        item = next(i for path, i in self.panel._walk() if path[-1] == table and len(path) == 3)
+        item = next(i for path, i in self.panel._walk() if path[-1] == table and len(path) == 4)
 
         def choose(menu, *_):
             next(a for a in menu.actions() if a.text() == "Export...").trigger()

@@ -118,9 +118,10 @@ class GridController:
             return pd.DataFrame()
         if not self.load_all(self.state.content):
             return None
+        work_space, content = self.work_space, self.state.content
         try:
-            return self.work_space.read_all(self.state.content, limit)
-        except (FilterError, duckdb.Error) as e:
+            return self.run_task(lambda: work_space.read_all(content, limit), "Reading the rows...")
+        except (OSError, ValueError, duckdb.Error) as e:
             self.report_error("Could not read the rows", e)
             return None
 
