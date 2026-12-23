@@ -1,8 +1,9 @@
-# Builds and tries the Windows installer. A tag such as v0.1.0 also publishes it as a release.
+# Builds and tries the Windows installer. For a release, publish one on GitHub with a new tag such as
+# v0.1.0, the same as APP_VERSION: this adds the installer and the notes from CHANGELOG.md to it.
 name: Windows installer
 on:
   push:
-    branches: [main, agent]
+    branches: [main]
     tags: ["v*"]
 permissions:
   contents: read
@@ -48,4 +49,10 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           awk -v v="## $version " 'index($0, v) == 1 {on=1; next} /^## /{on=0} on' CHANGELOG.md > notes.md
           test -s notes.md
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "Retlik $version" --notes-file notes.md
+          # Publishing a release on the website makes the tag too, so it may be there already
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "Retlik $version" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "Retlik $version" --notes-file notes.md
+          fi
