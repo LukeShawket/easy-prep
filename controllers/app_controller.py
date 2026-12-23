@@ -402,6 +402,7 @@ class AppController:
         text: str,
         failure_text: str = "",
         cancellation: Cancellation | None = None,
+        is_reload: bool = False,
     ):
         """Run a slow task in the background, with the window locked meanwhile.
 
@@ -427,7 +428,7 @@ class AppController:
                 self.log.error(failure_text + short_error(error), error)
 
         self._is_busy = True
-        self.log.start_task(text, cancellation.request if cancellation else None)
+        self.log.start_task(text, cancellation.request if cancellation else None, is_reload)
         work = (lambda: cancellation.run(task)) if cancellation else task
         done = self.worker.run(
             work, lambda result: finish(on_success, result), lambda error: finish(fail, error)
@@ -1067,7 +1068,9 @@ class AppController:
             return
         self._run_plugin(plugin, dash.process_view.values(), self.work_space.current_sheet_name)
 
-    def _run_plugin(self, plugin, values: dict[Any, Any], sheet: str):
+    def _run_plugin(
+        self, plugin, values: dict[Any, Any], sheet: str, is_reload: bool = False
+    ):
         """Run a tool on a table and show what it returns, or else only the log."""
         if self._is_busy:
             return
@@ -1087,7 +1090,7 @@ class AppController:
                 self._result_title(plugin),
                 frame=run.frame,
                 table=run.table,
-                rerun=lambda: self._run_plugin(plugin, values, sheet),
+                rerun=lambda: self._run_plugin(plugin, values, sheet, is_reload=True),
             )
 
         def check():
@@ -1168,12 +1171,13 @@ class AppController:
             work,
             show_outcome,
             show_failure,
-            f"Running {plugin.b_name}...",
+            f"{'Reloading' if is_reload else 'Running'} {plugin.b_name}...",
             failure_text=f"{plugin.b_name} failed: ",
             cancellation=cancellation,
+            is_reload=is_reload,
         )
 
-    def run_sql_query(self, sql: str):
+    def run_sql_query(self, sql: str, is_reload: bool = False):
         if self._is_busy:
             return
         work_space = self.work_space
@@ -1241,9 +1245,10 @@ class AppController:
             run,
             show_outcome,
             show_failure,
-            f"Running the query on {db_name}...",
+            f"{'Reloading the result' if is_reload else 'Running the query'} on {db_name}...",
             failure_text="SQL error: ",
             cancellation=cancellation,
+            is_reload=is_reload,
         )
 
     def _rerun_sql(self, sql: str):
@@ -1256,7 +1261,7 @@ class AppController:
             "Run Again",
             "refresh-cw",
         ):
-            self.run_sql_query(sql)
+            self.run_sql_query(sql, is_reload=True)
 
     def suggest_sql(self, sql: str, position: int, explicit: bool):
         completion = SQLCompleter.suggest(sql, position, self._schema, explicit)

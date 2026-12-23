@@ -1,5 +1,6 @@
 """The log and the result table of the SQL editor and the tools, and the SQL tabs."""
 
+from dataclasses import replace
 from unittest import mock
 
 from PyQt6.QtCore import QPoint
@@ -134,6 +135,24 @@ class ResultMenuTest(ResultsTestCase):
         self.choose(view, "Reload")
         self.wait()
         self.assertEqual(view.model.page.total_rows, 4)
+
+    def test_reload_shows_the_animation_however_quick_it_is(self):
+        """The one that importing and running show, also if the bar is hidden otherwise."""
+        self.controller.on_action_selected("Data Validation")
+        self.controller.run_current_view()
+        self.wait()
+        self.run_sql("SELECT * FROM sales")
+        settings = replace(self.window.memory.settings, show_log_bar=False)
+        self.controller.change_settings(settings)
+        bar = self.window.log_bar
+        for split in (self.dash.sql_page, self.dash.tool_page):
+            self.assertFalse(bar.isVisible())
+            self.choose(split.table_view, "Reload")
+            self.assertTrue(bar.spinner.isVisible())
+            self.wait_until(lambda: not self.controller._is_busy)
+            self.assertTrue(bar.spinner.isVisible())
+            self.wait()
+            self.wait_until(lambda: not bar.isVisible())
 
     def test_reload_asks_before_changing_tables_again(self):
         sql = "INSERT INTO sales VALUES ('Bern', 9); SELECT * FROM sales"

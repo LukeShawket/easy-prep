@@ -30,9 +30,6 @@ class ResultTable:
             self.close()
             raise
 
-    def columns(self) -> list[str]:
-        return [row[0] for row in self.db.execute(f"DESCRIBE {self.REF}").fetchall()]
-
     def close(self):
         if self.db is not None:
             self.db.close()
