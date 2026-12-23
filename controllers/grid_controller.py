@@ -75,11 +75,17 @@ class GridController:
 
     # --- Showing content ---
 
-    def show(self, content: GridContent | None, bring_up: bool = True) -> bool:
-        """Read a page of a content's rows and show it. Reports failures."""
+    def show(
+        self, content: GridContent | None, bring_up: bool = True, page: GridPage | None = None
+    ) -> bool:
+        """Read a page of a content's rows and show it. Reports failures.
+
+        `page` is given if it was read already, in the background.
+        """
         try:
             size = self.databases.page_rows
-            page = self.work_space.read_page(content, size) if content else GridPage()
+            if page is None:
+                page = self.work_space.read_page(content, size) if content else GridPage()
         except FilterError as e:
             self.view.show_filter_error(str(e))
             self.log.error(f"The filter could not be used: {e}", e)

@@ -7,7 +7,7 @@ import pandas as pd
 from controllers.grid_controller import GridController
 from controllers.log_controller import LogController
 from models.catalog import Relation
-from models.grid import GridContent, GridState
+from models.grid import GridContent, GridPage, GridState
 from models.history import Step
 from services.metadata_reader import MetadataReader
 from services.table_changer import TableChanger
@@ -204,9 +204,9 @@ class DataController(GridController):
 
     # --- After SQL changed tables ---
 
-    def show_loaded(self):
+    def show_loaded(self, page: GridPage | None = None):
         """Show the open table again, after more rows of it were loaded from an Excel file."""
-        self.show(self.state.content, bring_up=False)
+        self.show(self.state.content, bring_up=False, page=page)
 
     def reload_changed_tables(self):
         """Read the open table again, without bringing the data view up."""

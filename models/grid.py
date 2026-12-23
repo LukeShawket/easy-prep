@@ -5,18 +5,20 @@ import pandas as pd
 
 from models.history import History
 from models.run_log import RunEntry
+from services.result_table import ResultTable
 
 
 @dataclass(frozen=True, eq=False)
 class GridContent:
     """What a table view is showing: a table of the database, or a result.
 
-    Exactly one of `sheet` and `frame` is set.
+    Exactly one of `sheet`, `frame` and `table` is set.
     """
 
     title: str
     sheet: str | None = None  # name of a workspace sheet, read from the database
     frame: pd.DataFrame | None = None  # rows held in memory, such as a query result
+    table: ResultTable | None = None  # rows on disk, such as a tool's result for a large table
     read_only: bool = False
     where: str = ""  # SQL condition typed in the filter bar
     order_by: int | None = None  # index of the sorted column

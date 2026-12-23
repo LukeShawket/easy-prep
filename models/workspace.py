@@ -13,6 +13,7 @@ from services.excel_reader import ExcelBook
 from services.export import Exporter
 from services.grid_reader import GridReader
 from services.parser import Parser
+from services.result_table import ResultTable
 from services.table_changer import TableBackups, TableChanger
 from services.table_importer import TableImporter
 
@@ -40,12 +41,13 @@ class WorkSpace:
         # The tabs of the SQL editor while this database is active
         self.scripts: list[SqlScript] = []
         self.active_script = 0
-        self._is_stopped = False
+        self.is_stopped = False
         self.is_temp: bool = True
         # The file or folder this was opened from, which is the database file if it has one
         self.source_path: Path | None = None
         self._temp_dir: Path | None = None
         self._backups = TableBackups()
+        self._results: list[ResultTable] = []  # behind the content of `tool_result`
         self.import_notes: list[str] = []  # about the files that were imported last
 
         self.entries: dict[str, dict] = {}
@@ -60,7 +62,8 @@ class WorkSpace:
         self.data = GridState()
         self.sql_result = GridState()
         self.tool_result = GridState()
-        self._moved_rows: dict[tuple[str, int], int] = {}  # (sheet, old row id) -> new id
+        # (sheet or result, old row id) -> new id
+        self._moved_rows: dict[tuple[str | ResultTable, int], int] = {}
         # First rows of the open sheet, while it isn't loaded. Never kept for any other sheet.
         self._preview: tuple[str, pd.DataFrame] | None = None
 
@@ -209,7 +212,7 @@ class WorkSpace:
         self.import_notes = []
         added, copies = [], {}
         for name, meta in entries.items():
-            if self._is_stopped:
+            if self.is_stopped:
                 break
             try:
                 if self.is_temp and meta["ext"] in Parser.EXCEL_EXTS:
@@ -231,7 +234,7 @@ class WorkSpace:
         return table_name
 
     def _create_table(self, table_name: str, meta: dict):
-        source = {**meta, "is_stopped": lambda: self._is_stopped}
+        source = {**meta, "is_stopped": lambda: self.is_stopped}
         note = TableImporter.create_table(self.db, table_name, source)
         if note:
             self.import_notes.append(f"{Path(meta['path']).name}: {note}.")
@@ -432,6 +435,22 @@ class WorkSpace:
             sql += f" LIMIT {int(limit)}"
         return self.db.execute(sql).df()
 
+    def write_parquet(self, name: str, path: Path) -> int:
+        """Write every row of a table to a file, without reading them into memory.
+
+        Returns how many there are.
+        """
+        self.load_sheets([name])
+        target = str(path).replace("'", "''")
+        return self._scalar(
+            f"COPY (SELECT * FROM {self.table_ref(name)}) TO '{target}' (FORMAT PARQUET)"
+        )
+
+    def count_rows(self, name: str) -> int:
+        """How many rows a table has, once all of it is in the database."""
+        self.load_sheets([name])
+        return self._scalar(f"SELECT COUNT(*) FROM {self.table_ref(name)}")
+
     def select_sheet(self, name: str):
         """Make a table or view the open one."""
         if self.is_pending(name):
@@ -476,7 +495,20 @@ class WorkSpace:
 
     # --- Rows of a table view ---
 
+    def keep_result(self, table: ResultTable | None):
+        """Remember the result on disk that is shown now, and delete those before it."""
+        for old in self._results:
+            if old is not table:
+                old.close()
+        self._results = [table] if table is not None else []
+
+    def _connection(self, content: GridContent) -> duckdb.DuckDBPyConnection:
+        """The database that the rows of a content are in."""
+        return self.db if content.table is None else content.table.db
+
     def _content_ref(self, content: GridContent) -> str | None:
+        if content.table is not None:
+            return content.table.REF
         if content.sheet is None:
             return None
         self.load_sheets([content.sheet])
@@ -486,7 +518,8 @@ class WorkSpace:
         """One page of a content, which is all that is read of a table to show it."""
         if self.is_pending(content.sheet) and self.is_first_page(content):
             return self._preview_page(content, size)
-        return GridReader.read_page(self.db, content, self._content_ref(content), size)
+        ref = self._content_ref(content)
+        return GridReader.read_page(self._connection(content), content, ref, size)
 
     @staticmethod
     def is_first_page(content: GridContent) -> bool:
@@ -495,7 +528,8 @@ class WorkSpace:
 
     def read_all(self, content: GridContent, limit: int | None = None) -> pd.DataFrame:
         """Every row (or the first ones) of a content, filtered and sorted."""
-        return GridReader.read_all(self.db, content, self._content_ref(content), limit)
+        ref = self._content_ref(content)
+        return GridReader.read_all(self._connection(content), content, ref, limit)
 
     def edit_cell(self, content: GridContent, row_id: int, column: int, text: str | None) -> Step:
         """Change one cell of a table or result. None empties it."""
@@ -511,20 +545,21 @@ class WorkSpace:
             write(new)
             return Step(label, undo=lambda: write(old, dtype), redo=lambda: write(new))
 
-        self.load_sheets([content.sheet])
-        sheet, name = content.sheet, self.entries[content.sheet]["columns"][column]
+        source = content.sheet or content.table  # a result of a tool can be edited too
+        name = self._content_columns(content)[column]
 
         def read() -> str | None:
-            current = self._current_row_id(sheet, row_id)
-            return CellEditor.read_table_cell(self.db, self.table_ref(sheet), current, name)
+            current = self._current_row_id(source, row_id)
+            ref = self._content_ref(content)
+            return CellEditor.read_table_cell(self._connection(content), ref, current, name)
 
         def change(before: str | None, after: str | None):
-            current = self._current_row_id(sheet, row_id)
+            current = self._current_row_id(source, row_id)
             moved_to = CellEditor.write_table_cell(
-                self.db, self.table_ref(sheet), current, name, before, after
+                self._connection(content), self._content_ref(content), current, name, before, after
             )
             if moved_to != current:
-                self._moved_rows[(sheet, current)] = moved_to
+                self._moved_rows[(source, current)] = moved_to
 
         old_text = read()
         change(old_text, text)
@@ -535,15 +570,23 @@ class WorkSpace:
             redo=lambda: change(old_text, new_text),
         )
 
-    def _current_row_id(self, sheet: str, row_id: int) -> int:
-        while (sheet, row_id) in self._moved_rows:
-            row_id = self._moved_rows[(sheet, row_id)]
+    def _content_columns(self, content: GridContent) -> list[str]:
+        if content.table is not None:
+            return content.table.columns()
+        self.load_sheets([content.sheet])
+        return self.entries[content.sheet]["columns"]
+
+    def _current_row_id(self, source: str | ResultTable, row_id: int) -> int:
+        while (source, row_id) in self._moved_rows:
+            row_id = self._moved_rows[(source, row_id)]
         return row_id
 
     def forget_data_history(self):
         """Drop the data view's undo steps, after something changed the tables behind them."""
         self.data.history.clear()
-        self._moved_rows.clear()
+        self._moved_rows = {
+            key: row_id for key, row_id in self._moved_rows.items() if key[0] in self._results
+        }
         self._backups.clear()
 
     # --- Changing columns and rows of a table ---
@@ -705,7 +748,7 @@ class WorkSpace:
 
     def stop(self):
         """Cut short what the database is doing on another thread, as the app is closing."""
-        self._is_stopped = True
+        self.is_stopped = True
         self.interrupt()
 
     def drop(self):
@@ -731,6 +774,7 @@ class WorkSpace:
                 pass
             self.db = None
 
+        self.keep_result(None)
         self._backups.clear()
         self._delete_temp_dir()
         self.db_path = None
@@ -742,8 +786,8 @@ class WorkSpace:
             content.frame.columns = names
             return
         ref = self._content_ref(content)
-        columns = self.entries[content.sheet]["columns"]
-        self.db.execute(
+        columns = self._content_columns(content)
+        self._connection(content).execute(
             f"ALTER TABLE {ref} "
             f"RENAME COLUMN {quote_name(columns[column])} TO {quote_name(new_name)}"
         )

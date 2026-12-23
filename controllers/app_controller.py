@@ -17,6 +17,7 @@ from controllers.usage_controller import UsageController
 from models.catalog import DatabaseNode, Relation
 from models.completion import SchemaSnapshot
 from models.export_request import ExportRequest
+from models.grid import GridContent
 from models.import_item import ImportItem
 from models.log import LogModel
 from models.run_log import CANCELLED, FAILED, SUCCESS, RunEntry
@@ -36,6 +37,7 @@ from services.sql_errors import short_error
 from services.sql_executor import SQLExecutor, SQLOutcome
 from services.plugin_installer import PluginInstaller
 from services.plugin_loader import load_plugins
+from services.plugin_process import PluginProcess
 from services.plugin_runner import PluginRun, PluginRunner
 from services.plugin_schema import PluginSchema
 from services.when import when_text
@@ -740,15 +742,23 @@ class AppController:
         """Re-read the database tree, for example after SQL changed the schema."""
         if self.work_space.db is None:
             return
-        panel = self.win.dashboard_page.db_panel
         try:
-            panel.set_catalog(self._read_databases())
-            self._schema = SchemaReader.read(
-                self.work_space.db, self.work_space.db_name, self.work_space.listed_tables()
-            )
+            catalog = self._read_catalog()
         except duckdb.Error as e:
             self.log.error(f"Could not read the database: {short_error(e)}", e)
             return
+        self._show_catalog(*catalog)
+
+    def _read_catalog(self) -> tuple[list[DatabaseNode], SchemaSnapshot]:
+        """What the tree and the SQL editor's suggestions need. Doesn't touch the window."""
+        work_space = self.work_space
+        return self._read_databases(), SchemaReader.read(
+            work_space.db, work_space.db_name, work_space.listed_tables()
+        )
+
+    def _show_catalog(self, databases: list[DatabaseNode], schema: SchemaSnapshot):
+        self.win.dashboard_page.db_panel.set_catalog(databases)
+        self._schema = schema
         self._mark_current_table()
 
     def _read_databases(self) -> list[DatabaseNode]:
@@ -963,35 +973,81 @@ class AppController:
         loads_rows = any(work_space.is_pending(name) for name in needed)
         time, run = datetime.now(), PluginRun()
         cancellation = Cancellation(work_space.interrupt)
+        page_rows = self.databases.page_rows
+        shown: dict[str, Any] = {}  # read in the background too, so the window needn't wait
 
-        def work():
-            work_space.load_sheets(needed)
+        def result_content() -> GridContent:
+            return GridContent(
+                self._result_title(plugin),
+                frame=run.frame,
+                table=run.table,
+                rerun=lambda: self._run_plugin(plugin, values, sheet),
+            )
+
+        def check():
             cancellation.check()
+            if work_space.is_stopped:
+                raise InterruptedError("the app is closing")
+
+        def run_tool():
+            work_space.load_sheets(needed)
+            check()
+            if PluginRunner.needs_process(plugin, values, work_space.count_rows(sheet)):
+                with PluginProcess() as process:
+                    try:
+                        rows = work_space.write_parquet(sheet, process.table_path)
+                    except duckdb.Error:
+                        check()  # else it has a type that Parquet doesn't know
+                    else:
+                        PluginRunner.run_isolated(plugin, values, rows, process, run, check)
+                        return
             df = work_space.get_table_df(sheet)
             PluginRunner.run(plugin, values, df, work_space.db, run, cancellation)
+
+        def read_loaded():
+            try:
+                content = work_space.data.content
+                if content is not None:
+                    shown["data"] = work_space.read_page(content, page_rows)
+                shown["catalog"] = self._read_catalog()
+            except (OSError, ValueError, duckdb.Error):
+                pass  # it is read again when it is shown, which reports the problem
+
+        def work():
+            try:
+                run_tool()
+                if run.table is not None:
+                    shown["result"] = work_space.read_page(result_content(), page_rows)
+                    check()
+            except BaseException:
+                if run.table is not None:
+                    run.table.close()
+                raise
+            finally:
+                if loads_rows and not work_space.is_stopped:
+                    read_loaded()
 
         def finish(status: str, message: str):
             rows = f"{run.checked:,} checked" if run.has_started else ""
             self.tool_result.log_run(RunEntry(status, run.seconds, message, rows, time))
             if loads_rows:
-                self.data.show_loaded()
-                self.refresh_catalog()
+                self.data.show_loaded(shown.get("data"))
+                if "catalog" in shown:
+                    self._show_catalog(*shown["catalog"])
+                else:
+                    self.refresh_catalog()
 
         def show_outcome(_):
             self.usage.add_run(TOOL)
             self.usage.add_tables([sheet])
-            if run.frame is None:
+            if run.result_rows is None:
                 finish(SUCCESS, f"{plugin.b_name} returned no table")
                 self.tool_result.show_log_only()
                 self.log.warning(f"{plugin.b_name} returned no table.")
                 return
-            count = f"{len(run.frame):,} rows"
+            count = f"{run.result_rows:,} rows"
             finish(SUCCESS, f"Ran {plugin.b_name} on {sheet}: {count}")
-            self.tool_result.show_result(
-                self._result_title(plugin),
-                run.frame,
-                rerun=lambda: self._run_plugin(plugin, values, sheet),
-            )
+            self.tool_result.show_result(result_content(), shown.get("result"))
             self.log.info(f"Ran {plugin.b_name} — {count}")
 
         def show_failure(error: Exception):
@@ -1058,7 +1114,9 @@ class AppController:
                 message = "Done"
             log_run(SUCCESS, f"{message} ({what}): {sql.strip()}", ", ".join(counts))
             if frame is not None:
-                self.sql_result.show_result("SQL result", frame, rerun=lambda: self._rerun_sql(sql))
+                self.sql_result.show_result(
+                    GridContent("SQL result", frame=frame, rerun=lambda: self._rerun_sql(sql))
+                )
             else:
                 self.sql_result.show_log_only()
             refresh()

@@ -4,7 +4,7 @@ import pandas as pd
 
 from controllers.grid_controller import GridController
 from controllers.log_controller import LogController
-from models.grid import GridContent, GridState
+from models.grid import GridContent, GridPage, GridState
 from models.history import Step
 from models.run_log import RunEntry
 from models.workspace import WorkSpace
@@ -54,6 +54,7 @@ class ResultController(GridController):
         state.history.clear()  # these keep the rows of earlier results in memory
         state.shows_log = True
         self.show(None)
+        self._let_go_of_tables(None)
         self.on_history_changed()
         release_memory()
 
@@ -63,14 +64,18 @@ class ResultController(GridController):
         if content is not None and content.rerun is not None:
             content.rerun()
 
-    def show_result(self, title: str, frame: pd.DataFrame, rerun: Callable[[], None]):
-        """Show new rows in the panel. Undo brings the previous ones back."""
-        before = self.state.content
-        after = GridContent(title, frame=frame, rerun=rerun)
-        if self.show(after):
+    def show_result(self, content: GridContent, page: GridPage | None = None):
+        """Show new rows in the panel. Undo brings the previous ones back.
+
+        `page` has the first of them, if they were read already.
+        """
+        before, after, title = self.state.content, content, content.title
+        if self.show(after, page=page):
             self.state.shows_log = False
-            if self._size(before) + self._size(after) > self.MAX_UNDO_BYTES:
+            is_on_disk = after.table is not None or (before is not None and before.table is not None)
+            if is_on_disk or self._size(before) + self._size(after) > self.MAX_UNDO_BYTES:
                 self.state.history.clear()
+                self._let_go_of_tables(after)
                 self.on_history_changed()
                 del before
                 release_memory()
@@ -83,6 +88,11 @@ class ResultController(GridController):
                     size=self._size(after),
                 )
             )
+
+    def _let_go_of_tables(self, content: GridContent | None):
+        """Delete results on disk, except the one that is shown."""
+        if self.state is self.work_space.tool_result:  # those of SQL are always in memory
+            self.work_space.keep_result(content.table if content else None)
 
     @staticmethod
     def _size(content: GridContent | None) -> int:
@@ -99,5 +109,6 @@ class ResultController(GridController):
         self.state.history.clear()
         self.state.shows_log = False
         self.show(None)
+        self._let_go_of_tables(None)
         self.on_history_changed()
         release_memory()
