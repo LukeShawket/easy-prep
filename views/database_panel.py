@@ -55,6 +55,7 @@ class DatabasePanel(QFrame):
     rename_requested = pyqtSignal()
     create_requested = pyqtSignal()
     drop_requested = pyqtSignal(int)  # key of any database
+    header_requested = pyqtSignal(object)  # Relation
     copy_to_server_requested = pyqtSignal(object)  # Relation
     # These have the id of a connection
     connect_requested = pyqtSignal(str)
@@ -361,6 +362,12 @@ class DatabasePanel(QFrame):
         clipboard = QGuiApplication.clipboard()
         if node.relation is not None:
             self._add_reading_actions(menu, node)
+            if node.kind == "table":
+                menu.addAction(
+                    themed_icon("rows-3"),
+                    "Header Row...",
+                    lambda: self.header_requested.emit(node.relation),
+                )
             if self._can_send:
                 menu.addAction(
                     themed_icon("plug"),

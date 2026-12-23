@@ -185,6 +185,8 @@ database and choose **New Schema...**, then pick it when you save a result.
 ### Clean and edit without code
 
 - Filter millions of rows with a condition such as `price > 10 AND city = 'Paris'`
+- No header row, or not sure? The app asks when a file looks unusual, and **Header Row...** in the menu of a table
+  fixes it any time. Columns without a name become `column_1`, `column_2` and so on
 - Edit cells, rename columns, change types, and drop rows or columns, with undo and redo
 - Use the built-in tools, right from the **Actions** tab:
 

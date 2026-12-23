@@ -6,6 +6,7 @@ from models.catalog import MAIN_SCHEMA, ListedTable, Relation, quote_name
 from models.db_connection import ImportRequest, RemoteTable
 from models.export_request import ExportRequest
 from models.grid import GridContent, GridPage, GridState
+from models.header_choice import guess
 from models.history import Step
 from models.sql_script import SqlScript
 from services.catalog_reader import CatalogReader
@@ -14,6 +15,7 @@ from services.database_files import DatabaseFiles
 from services.excel_reader import ExcelBook
 from services.export import Exporter
 from services.grid_reader import GridReader
+from services.header_changer import HeaderChanger
 from services.live_server import Check, LiveServer, no_check
 from services.parser import Parser
 from services.server_errors import ConnectionFailed
@@ -756,6 +758,42 @@ class WorkSpace:
             f"SELECT * FROM {ref} WHERE rowid NOT IN ({ids})",
             f"DELETE FROM {ref} WHERE rowid IN ({ids})",
         )
+
+    def first_rows(self, sheet: str, count: int) -> list[list[str | None]]:
+        self.load_sheets([sheet])
+        return HeaderChanger.first_rows(self.db, self.table_ref(sheet), count)
+
+    HEADER_EXTS = {".csv", ".txt", *Parser.EXCEL_EXTS}  # files that may have none
+    HEADER_ROWS = 1000  # searched for the names
+
+    def header_guess(self, sheet: str) -> str | None:
+        """What was probably read wrong about the header of an imported file, None if nothing."""
+        meta = self.entries[sheet]
+        names = meta["columns"]
+        if meta["ext"] not in self.HEADER_EXTS or not names:
+            return None
+        if self.is_pending(sheet):  # its first row always has the names
+            return guess(names, [], set())
+        if meta["ext"] == ".txt" and len(names) == 1:
+            return None  # lines of text, not a table
+        ref = self.table_ref(sheet)
+        rows = self.first_rows(sheet, 1)
+        if not rows:
+            return None
+        found = self.db.execute(
+            "SELECT "
+            + ", ".join(f"coalesce(bool_or(CAST({quote_name(n)} AS VARCHAR) = ?), false)" for n in names)
+            + f" FROM (SELECT * FROM {ref} LIMIT {self.HEADER_ROWS})",
+            names,
+        ).fetchall()[0]
+        return guess(names, rows[0], {name for name, is_in in zip(names, found) if is_in})
+
+    def change_header(self, sheet: str, choice: str) -> Step:
+        """Make the first row the column names, or the names the first row."""
+        if not self.can_undo_changes(sheet):
+            raise ValueError("this table has keys, indexes or other rules that would be lost")
+        select = HeaderChanger.select(self.db, self.table_ref(sheet), choice)
+        return self._change_table(sheet, "changing the header row", select, "")
 
     def _change_table(self, sheet: str, label: str, select: str, in_place: str) -> Step | None:
         """Write a table anew from a SELECT, which can be undone. Returns the undo step.

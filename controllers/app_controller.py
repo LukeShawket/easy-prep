@@ -80,6 +80,7 @@ class AppController:
     QUICK_SECONDS = 0.1  # tasks this short end before the window would be locked
     CLOSE_WAIT_MS = 10_000
     MAX_PROBLEMS = 8  # listed in one message
+    MAX_HEADER_QUESTIONS = 5  # after one import
     MAX_PRINTED_CELLS = 10_000  # laying out more would keep the user waiting
 
     def __init__(self, window, databases, worker, memory, logs: LogModel, usage: UsageLog):
@@ -174,6 +175,7 @@ class AppController:
         dash.db_panel.drop_requested.connect(self.drop_database)
         dash.db_panel.export_requested.connect(self.export_table)
         dash.db_panel.drop_table_requested.connect(self.drop_table)
+        dash.db_panel.header_requested.connect(self.ask_header)
         dash.db_panel.copy_to_server_requested.connect(self.copy_to_server)
         dash.db_panel.connect_requested.connect(self.connect_server)
         dash.db_panel.server_tables_requested.connect(self.show_server_tables)
@@ -335,6 +337,8 @@ class AppController:
                 work_space.cleanup()
                 self.log.warning("Nothing was imported.")
             self._report_import(work_space, problems)
+            if added:
+                self._ask_unsure_headers(added)
 
         def on_failed(error: Exception):
             self.usage.add_failure(IMPORT, error, len(paths))
@@ -797,6 +801,7 @@ class AppController:
             self._show_import()
             self.log.info(f"Imported {len(added)} table(s) into {work_space.db_name}")
             self._report_import(work_space, problems)
+            self._ask_unsure_headers(added)
 
         def on_failed(error: Exception):
             self.usage.add_failure(IMPORT, error, len(paths))
@@ -1137,6 +1142,36 @@ class AppController:
 
     def open_relation(self, relation: Relation):
         self._open_as_sheet(relation)
+
+    def ask_header(self, relation: Relation):
+        """Open a table, and ask whether it has a header row."""
+        if not self._is_busy and self._open_as_sheet(relation):
+            self.data.ask_header()
+
+    def _ask_unsure_headers(self, sheets: list[str]):
+        """After an import, ask about the tables whose header row may have been read wrong."""
+        work_space = self.work_space
+        guesses = {}
+        for sheet in sheets:
+            try:
+                if (choice := work_space.header_guess(sheet)) is not None:
+                    guesses[sheet] = choice
+            except duckdb.Error:
+                pass  # then nothing is known about it
+        if len(guesses) > self.MAX_HEADER_QUESTIONS:
+            self.log.warning(
+                f"The header row of {len(guesses)} tables may have been read wrong, such as "
+                f"{next(iter(guesses))}. Right-click one and choose Header Row... to check."
+            )
+            return
+        first = work_space.current_sheet_name
+        for sheet, choice in guesses.items():
+            if self.data.show_sheet(sheet):
+                self.data.ask_header(choice)
+        if guesses and work_space.current_sheet_name != first:
+            self.data.show_sheet(first)
+        if guesses:
+            self._mark_current_table()
 
     def query_relation(self, relation: Relation):
         if self._open_as_sheet(relation):

@@ -223,18 +223,19 @@ class ColumnKinds:
         if kinds <= {datetime, date, pd.Timestamp}:
             return "TIMESTAMP"
         if kinds <= {str, int, float}:
-            return self._type_of_texts(db, table, column)
+            return self.type_of_texts(db, table, column, float not in kinds)
         return "VARCHAR"
 
-    def _type_of_texts(self, db, table: str, column: str) -> str:
+    @classmethod
+    def type_of_texts(cls, db, table: str, column: str, can_be_whole: bool = True) -> str:
         """Numbers and true/false that were typed as text get their own type."""
         numbers, whole, codes, booleans = db.execute(
-            f"SELECT bool_and(regexp_full_match({column}, '{self._NUMBER}')),"
-            f" bool_and(regexp_full_match({column}, '{self._WHOLE}')),"
-            f" bool_or(regexp_full_match({column}, '{self._CODE}')),"
+            f"SELECT bool_and(regexp_full_match({column}, '{cls._NUMBER}')),"
+            f" bool_and(regexp_full_match({column}, '{cls._WHOLE}')),"
+            f" bool_or(regexp_full_match({column}, '{cls._CODE}')),"
             f" bool_and(lower({column}) IN ('true', 'false')) FROM {table}"
         ).fetchall()[0]
         if numbers and not codes:
-            return "BIGINT" if whole and float not in self.kinds else "DOUBLE"
+            return "BIGINT" if whole and can_be_whole else "DOUBLE"
         return "BOOLEAN" if booleans else "VARCHAR"
 

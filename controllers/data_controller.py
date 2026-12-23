@@ -6,15 +6,19 @@ import duckdb
 from controllers.grid_controller import GridController
 from controllers.log_controller import LogController
 from models.grid import GridContent, GridPage, GridState
+from models.header_choice import KEEP, PROMOTE
 from models.history import Step
 from services.cancellation import Cancellation, TaskCancelled
 from services.server_errors import ConnectionFailed
 from services.table_changer import TableChanger
 from views.confirm_dialog import ConfirmDialog
+from views.header_dialog import HeaderDialog
 
 
 class DataController(GridController):
     """The data view: tables of the database."""
+
+    PREVIEW_ROWS = 5  # in the question about the header row
 
     def __init__(self, window, databases, log: LogController, on_schema_changed: Callable[[], None]):
         super().__init__(window, databases, log, window.dashboard_page.table_view)
@@ -128,6 +132,47 @@ class DataController(GridController):
             lambda: work_space.drop_rows(content.sheet, row_ids),
             title="Drop Row" if len(row_ids) == 1 else "Drop Rows",
             done="Dropped 1 row" if len(row_ids) == 1 else f"Dropped {len(row_ids):,} rows",
+        )
+
+    def ask_header(self, suggested: str | None = None):
+        """Ask whether the open table has a header row, and change it if that was read wrong.
+
+        `suggested` is the answer to start with, if there is a reason for one.
+        """
+        content = self._content_to_change()
+        if content is None:
+            return
+        work_space, sheet = self.work_space, content.sheet
+        names = list(work_space.entries[sheet]["columns"])
+        try:
+            if not work_space.can_undo_changes(sheet):
+                self.log.warning(
+                    f"{sheet} has keys, indexes or other rules, so its header row can't be changed."
+                )
+                return
+            rows = self.run_task(
+                lambda: work_space.first_rows(sheet, self.PREVIEW_ROWS), f"Reading {sheet}..."
+            )
+        except (OSError, ValueError, duckdb.Error) as e:
+            self.report_error(f"Could not read {sheet}", e)
+            return
+        dialog = HeaderDialog(sheet, names, rows, suggested, self.win)
+        if not dialog.exec():
+            return
+        choice = dialog.choice
+        if choice == KEEP:
+            self.log.info(f"The column names of {sheet} stay as they are")
+            return
+        self._change(
+            content,
+            work_space.sheet_content(sheet),  # a filter or sorting may use an old name
+            lambda: work_space.change_header(sheet, choice),
+            title="Change Header Row",
+            done=(
+                f"The first row of {sheet} is now its column names"
+                if choice == PROMOTE
+                else f"The column names of {sheet} are now its first row"
+            ),
         )
 
     def _content_to_change(self) -> GridContent | None:
