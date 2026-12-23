@@ -28,12 +28,14 @@ class LogController:
         self.model = model
         self.bar: LogBar = window.log_bar
         self._settings = settings
+        self._cancel: Callable[[], None] | None = None  # stops the running task
         self._is_slow = False  # a task has been running for a while
         self._busy_timer = QTimer(self.bar)
         self._busy_timer.setSingleShot(True)
         self._busy_timer.setInterval(self.BUSY_DELAY_MS)
         self._busy_timer.timeout.connect(lambda: self._set_slow(True))
         self.bar.copy_requested.connect(self.copy_last)
+        self.bar.cancel_requested.connect(self._on_cancel)
         window.title_bar.act_export_logs.triggered.connect(self.open_export_dialog)
         self.info("Ready")
 
@@ -63,11 +65,14 @@ class LogController:
 
     def _set_slow(self, is_slow: bool):
         self._is_slow = is_slow
+        self.bar.show_cancel(is_slow and self._cancel is not None)
         self._update_visibility()
 
     # --- Slow tasks ---
 
-    def start_task(self, message: str):
+    def start_task(self, message: str, cancel: Callable[[], None] | None = None):
+        """Show that a task is running. If it can be stopped, `cancel` does that."""
+        self._cancel = cancel
         self.info(message)
         self.bar.set_busy(True)
         self._busy_timer.start()
@@ -75,7 +80,13 @@ class LogController:
     def end_task(self):
         self.bar.set_busy(False)
         self._busy_timer.stop()
+        self._cancel = None
         self._set_slow(False)
+
+    def _on_cancel(self):
+        if self._cancel is not None:
+            self.info("Cancelling...")
+            self._cancel()
 
     # --- Copy and export ---
 

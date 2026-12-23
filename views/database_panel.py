@@ -33,6 +33,7 @@ class DatabasePanel(QFrame):
 
     open_requested = pyqtSignal(object)  # Relation
     query_requested = pyqtSignal(object)  # Relation
+    export_requested = pyqtSignal(object)  # Relation
     drop_table_requested = pyqtSignal(object, str)  # Relation, "table" or "view"
     refresh_requested = pyqtSignal()
     select_requested = pyqtSignal(int)  # key of a database
@@ -252,6 +253,11 @@ class DatabasePanel(QFrame):
                 themed_icon("info"),
                 "View Schema" if node.kind == "view" else "Table Schema",
                 lambda: self.schema_requested.emit(node.relation),
+            )
+            menu.addAction(
+                themed_icon("file-output"),
+                "Export...",
+                lambda: self.export_requested.emit(node.relation),
             )
             menu.addSeparator()
         if node.kind not in ("folder", "rows"):

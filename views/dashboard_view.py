@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (
     QStackedWidget,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QAction
 import re
 
 from views.database_panel import DatabasePanel
@@ -23,6 +24,7 @@ RUN_TOOL_TIP = "Run this tool on the current table"
 
 class DashboardView(QWidget):
     action_selected = pyqtSignal(str)
+    add_plugins_requested = pyqtSignal()
     undo_requested = pyqtSignal()
     redo_requested = pyqtSignal()
 
@@ -53,9 +55,7 @@ class DashboardView(QWidget):
         )
         self.btn_actions.setObjectName("ActionsButton")
         self.actions_menu = QMenu(self.btn_actions)
-        self.actions_menu.triggered.connect(
-            lambda action: self.action_selected.emit(action.data())
-        )
+        self.actions_menu.triggered.connect(self._on_action)
         self.btn_actions.setMenu(self.actions_menu)
 
         # Contextual: Run (SQL + Plugins)
@@ -191,6 +191,15 @@ class DashboardView(QWidget):
         self.center_stack.setCurrentWidget(self.tool_page)
 
     def set_actions(self, names: list[str]):
+        """List the tools, and below them the item that adds more."""
         self.actions_menu.clear()
         for name in names:
             self.actions_menu.addAction(name.replace("&", "&&")).setData(name)
+        self.actions_menu.addSeparator()
+        self.act_add_plugins = self.actions_menu.addAction("Add Plugins...")
+
+    def _on_action(self, action: QAction):
+        if action is self.act_add_plugins:
+            self.add_plugins_requested.emit()
+        else:
+            self.action_selected.emit(action.data())

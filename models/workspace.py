@@ -3,12 +3,14 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 from models.catalog import ListedTable, Relation, quote_name
+from models.export_request import ExportRequest
 from models.grid import GridContent, GridPage, GridState
 from models.history import Step
 from models.sql_script import SqlScript
 from services.cell_editor import CellEditor
 from services.database_files import DatabaseFiles
 from services.excel_reader import ExcelBook
+from services.export import Exporter
 from services.grid_reader import GridReader
 from services.parser import Parser
 from services.table_changer import TableBackups, TableChanger
@@ -44,6 +46,7 @@ class WorkSpace:
         self.source_path: Path | None = None
         self._temp_dir: Path | None = None
         self._backups = TableBackups()
+        self.import_notes: list[str] = []  # about the files that were imported last
 
         self.entries: dict[str, dict] = {}
         self._clear_sheets()
@@ -199,9 +202,11 @@ class WorkSpace:
         A database file has to hold its data by itself, so there they are copied now.
 
         Returns the names of the new tables, and a message for everything that
-        could not be imported. One bad file doesn't stop the others.
+        could not be imported. One bad file doesn't stop the others. What to know about
+        files that were imported is in `import_notes`.
         """
         entries, problems = Parser.scan_files(paths, chosen_sheets)
+        self.import_notes = []
         added, copies = [], {}
         for name, meta in entries.items():
             if self._is_stopped:
@@ -227,7 +232,9 @@ class WorkSpace:
 
     def _create_table(self, table_name: str, meta: dict):
         source = {**meta, "is_stopped": lambda: self._is_stopped}
-        TableImporter.create_table(self.db, table_name, source)
+        note = TableImporter.create_table(self.db, table_name, source)
+        if note:
+            self.import_notes.append(f"{Path(meta['path']).name}: {note}.")
         row_count, col_names = self._describe(quote_name(table_name))
         self.entries[table_name] = {
             **meta,
@@ -281,6 +288,15 @@ class WorkSpace:
             return self.pending_names()
         text = sql.lower()
         return [name for name in self.pending_names() if name.lower() in text]
+
+    def tables_named_in(self, sql: str) -> list[str]:
+        """The known tables whose names are in this SQL."""
+        words = set(re.findall(r"\w+", sql.lower()))
+        return [name for name in self.entries if name.lower() in words]
+
+    def files_of(self, names: list[str]) -> set[Path]:
+        """The files that tables were imported from."""
+        return {Path(self.entries[name]["path"]) for name in names if name in self.entries}
 
     def load_sheets(self, names: list[str]):
         """Copy listed sheets into the database, so that every row of them can be used."""
@@ -396,10 +412,18 @@ class WorkSpace:
             key=lambda table: (table.schema != "main", table.schema, table.name),
         )
 
+    def export_table(self, relation: Relation, request: ExportRequest) -> list[Path]:
+        """Write every row of a table or view to a file, and return the file."""
+        self._load_relation(relation)
+        return Exporter.export_relation(self.db, relation.name, relation.sql_ref, request)
+
     def read_table(self, relation: Relation) -> pd.DataFrame:
+        self._load_relation(relation)
+        return self.db.execute(f"SELECT * FROM {relation.sql_ref}").df()
+
+    def _load_relation(self, relation: Relation):
         if relation[:2] == (self.db_name, "main"):
             self.load_sheets([relation.name])
-        return self.db.execute(f"SELECT * FROM {relation.sql_ref}").df()
 
     def get_table_df(self, name: str, limit: int | None = None) -> pd.DataFrame:
         self.load_sheets([name])
@@ -674,11 +698,15 @@ class WorkSpace:
         self.is_temp = False
         self._update_relations(old_name)
 
+    def interrupt(self):
+        """Cut short what the database is doing on another thread. It stays open."""
+        if self.db is not None:
+            self.db.interrupt()
+
     def stop(self):
         """Cut short what the database is doing on another thread, as the app is closing."""
         self._is_stopped = True
-        if self.db is not None:
-            self.db.interrupt()
+        self.interrupt()
 
     def drop(self):
         """Close the database and delete it: a saved one goes to the recycle bin.

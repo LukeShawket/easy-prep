@@ -86,6 +86,9 @@ class CustomTitleBar(WindowTitleBar):
             self.btn_export, "Data...", "Logs and Errors..."
         )
         self.btn_print = IconButton("printer", "Print the table, result or SQL query on screen")
+        self.btn_add_plugins = IconButton(
+            "blocks", "Add plugins: Python files that become tools. Only add ones you trust"
+        )
         self.btn_settings = IconButton("settings", "Settings")
 
         actions = (
@@ -96,6 +99,7 @@ class CustomTitleBar(WindowTitleBar):
             self.btn_recent,
             self.btn_export,
             self.btn_print,
+            self.btn_add_plugins,
         )
         for btn in (*actions, self.btn_settings):
             btn.setObjectName("BarButton")
@@ -155,10 +159,15 @@ class CustomTitleBar(WindowTitleBar):
     def toggle_maximize(self):
         if self.win.isMaximized():
             self.win.showNormal()
-            self.btn_max.set_icon("square", "Maximize")
         else:
             self.win.showMaximized()
+
+    def show_maximized_state(self, is_maximized: bool):
+        """Make the button match the window, however that was maximized or restored."""
+        if is_maximized:
             self.btn_max.set_icon("copy", "Restore")
+        else:
+            self.btn_max.set_icon("square", "Maximize")
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:

@@ -1,4 +1,3 @@
-import inspect
 import re
 from collections.abc import Callable
 from datetime import datetime
@@ -7,7 +6,6 @@ from time import perf_counter
 from typing import Any
 
 import duckdb
-import pandas as pd
 from PyQt6.QtCore import QEventLoop, Qt
 from PyQt6.QtWidgets import QFileDialog
 
@@ -15,15 +13,18 @@ from controllers.data_controller import DataController
 from controllers.grid_controller import GridController
 from controllers.log_controller import LogController
 from controllers.result_controller import ResultController
+from controllers.usage_controller import UsageController
 from models.catalog import DatabaseNode, Relation
 from models.completion import SchemaSnapshot
 from models.export_request import ExportRequest
 from models.import_item import ImportItem
 from models.log import LogModel
-from models.run_log import FAILED, SUCCESS, RunEntry
+from models.run_log import CANCELLED, FAILED, SUCCESS, RunEntry
 from models.settings import AppSettings
 from models.sql_script import SqlScript
+from models.usage import EXPORT, IMPORT, SQL, TOOL, UsageLog
 from models.workspace import WorkSpace
+from services.cancellation import Cancellation, TaskCancelled
 from services.catalog_reader import CatalogReader
 from services.database_files import DatabaseFiles
 from services.export import Exporter, ExportTable
@@ -33,12 +34,14 @@ from services.schema_reader import SchemaReader
 from services.sql_completer import SQLCompleter
 from services.sql_errors import short_error
 from services.sql_executor import SQLExecutor, SQLOutcome
+from services.plugin_installer import PluginInstaller
 from services.plugin_loader import load_plugins
+from services.plugin_runner import PluginRun, PluginRunner
 from services.plugin_schema import PluginSchema
 from services.when import when_text
 from views.add_sheet_dialog import AddSheetDialog
 from views.confirm_dialog import ConfirmDialog
-from views.export_dialog import ExportDialog
+from views.export_dialog import ExportDialog, TableExportDialog
 from views.import_dialog import ImportDialog
 from views.message_dialog import MessageDialog
 from views.name_dialog import NameDialog
@@ -56,7 +59,7 @@ class AppController:
     MAX_PROBLEMS = 8  # listed in one message
     MAX_PRINTED_CELLS = 10_000  # laying out more would keep the user waiting
 
-    def __init__(self, window, databases, worker, memory, logs: LogModel):
+    def __init__(self, window, databases, worker, memory, logs: LogModel, usage: UsageLog):
         self.win = window
         self.log = LogController(
             window, logs, memory.settings, check_target=databases.check_not_original
@@ -81,6 +84,10 @@ class AppController:
         )
         self.tool_result = ResultController(
             window, databases, self.log, dash.tool_page, lambda work_space: work_space.tool_result
+        )
+        self.usage = usage
+        self.usage_time = UsageController(
+            window, usage, lambda: self._plugin.b_name if self._plugin else None
         )
         self._wire_signals()
         self.go_home()
@@ -109,6 +116,7 @@ class AppController:
         tb.act_import_folder.triggered.connect(self.import_folder_into_current_db)
         tb.act_export_data.triggered.connect(self.open_export_dialog)
         tb.btn_print.clicked.connect(self.open_print_dialog)
+        tb.btn_add_plugins.clicked.connect(self.add_plugins)
         tb.btn_settings.clicked.connect(self.open_settings)
 
         # Queued, so the program the files come from doesn't wait for our dialogs
@@ -121,6 +129,7 @@ class AppController:
 
         # Dashboard
         dash.action_selected.connect(self.on_action_selected)
+        dash.add_plugins_requested.connect(self.add_plugins)
         dash.db_panel.open_requested.connect(self.open_relation)
         dash.db_panel.query_requested.connect(self.query_relation)
         dash.db_panel.refresh_requested.connect(self.refresh_catalog)
@@ -131,6 +140,7 @@ class AppController:
         dash.db_panel.save_requested.connect(self.save_database_dialog)
         dash.db_panel.create_requested.connect(self.create_database)
         dash.db_panel.drop_requested.connect(self.drop_database)
+        dash.db_panel.export_requested.connect(self.export_table)
         dash.db_panel.drop_table_requested.connect(self.drop_table)
         dash.btn_data.clicked.connect(self.data.show_current_table)
         dash.btn_sql.clicked.connect(self.open_sql_editor)
@@ -166,6 +176,7 @@ class AppController:
         self._show_recent()
         self.win.stack.setCurrentIndex(0)
         self.win.title_bar.set_workspace_mode(False, can_go_back=self.work_space.db is not None)
+        self.usage_time.show_report()
 
     def go_to_workspace(self):
         self.win.stack.setCurrentIndex(1)
@@ -279,18 +290,23 @@ class AppController:
 
         def on_loaded(result):
             added, problems = result
+            self._count_import(work_space, paths, added)
             if added:
                 self._add_workspace(work_space, sources)
             else:
                 work_space.cleanup()
                 self.log.warning("Nothing was imported.")
-            self._report_problems(problems)
+            self._report_import(work_space, problems)
+
+        def on_failed(error: Exception):
+            self.usage.add_failure(IMPORT, error, len(paths))
+            work_space.cleanup()
 
         what = Path(sources[0]).name if len(sources) == 1 else f"{len(paths)} files"
         self._run_alone(
             lambda: work_space.load_from_source(sources[0], paths, name, sheets),
             on_loaded,
-            lambda error: work_space.cleanup(),
+            on_failed,
             f"Loading {what}...",
         )
 
@@ -347,8 +363,18 @@ class AppController:
                 sheets.setdefault(str(Path(item.path)), []).append(item.sheet)
         return list(dict.fromkeys(item.path for item in items)), sheets
 
-    def _report_problems(self, problems: list[str]):
-        """Tell the user which files could not be imported."""
+    def _count_import(self, work_space: WorkSpace, paths: list[str], added: list[str]):
+        """Record which files became tables."""
+        imported = work_space.files_of(added)
+        self.usage.add_run(IMPORT, count=len(imported))
+        self.usage.add_failure(IMPORT, count=len(paths) - len(imported))
+        for path in imported:
+            self.usage.add_format(path.suffix)
+
+    def _report_import(self, work_space: WorkSpace, problems: list[str]):
+        """Tell the user which files could not be imported, or not quite as they are."""
+        for note in work_space.import_notes:
+            self.log.warning(note)
         if not problems:
             return
         for problem in problems:
@@ -358,10 +384,19 @@ class AppController:
             lines.append(f"... and {len(problems) - len(lines)} more")
         MessageDialog.show_message(self.win, "Some Data Was Not Imported", "\n\n".join(lines))
 
-    def _run_alone(self, task, on_success, on_failure, text: str, failure_text: str = ""):
+    def _run_alone(
+        self,
+        task,
+        on_success,
+        on_failure,
+        text: str,
+        failure_text: str = "",
+        cancellation: Cancellation | None = None,
+    ):
         """Run a slow task in the background, with the window locked meanwhile.
 
         on_success gets what the task returned, and on_failure the exception.
+        With a cancellation the user can stop it, and on_failure gets a TaskCancelled.
         The task may use a database connection that the window's widgets use too.
         """
 
@@ -376,12 +411,16 @@ class AppController:
 
         def fail(error: Exception):
             on_failure(error)
-            self.log.error(failure_text + short_error(error), error)
+            if isinstance(error, TaskCancelled):
+                self.log.info("Cancelled")
+            else:
+                self.log.error(failure_text + short_error(error), error)
 
         self._is_busy = True
-        self.log.start_task(text)
+        self.log.start_task(text, cancellation.request if cancellation else None)
+        work = (lambda: cancellation.run(task)) if cancellation else task
         done = self.worker.run(
-            task, lambda result: finish(on_success, result), lambda error: finish(fail, error)
+            work, lambda result: finish(on_success, result), lambda error: finish(fail, error)
         )
         if not done.wait(self.QUICK_SECONDS):  # else the window would only flicker
             self.win.set_locked(True)
@@ -417,6 +456,7 @@ class AppController:
     def close(self):
         """Stop everything and close the databases, because the window is closing."""
         self._is_closed = True
+        self.usage_time.close()
         work_spaces = [work_space for _, work_space in self.databases.items()]
         if self._opening is not None:
             work_spaces.append(self._opening)
@@ -438,7 +478,7 @@ class AppController:
         self.win.title_bar.hide_recent()
         for source in reversed(sources):
             self.memory.add_recent_file(source)
-        self.win.dashboard_page.set_actions([a.b_name for a in self.apps])
+        self._show_actions()
         self._show_workspace()
         self.go_to_workspace()
 
@@ -674,14 +714,19 @@ class AppController:
 
         def on_loaded(result):
             added, problems = result
+            self._count_import(work_space, paths, added)
             self._show_import()
             self.log.info(f"Imported {len(added)} table(s) into {work_space.db_name}")
-            self._report_problems(problems)
+            self._report_import(work_space, problems)
+
+        def on_failed(error: Exception):
+            self.usage.add_failure(IMPORT, error, len(paths))
+            self._show_import()
 
         self._run_alone(
             lambda: work_space.import_files(paths, sheets),
             on_loaded,
-            lambda error: self._show_import(),
+            on_failed,
             f"Importing {len(paths)} file(s)...",
         )
 
@@ -742,6 +787,7 @@ class AppController:
         if not self.data.show_sheet(name):
             return False
         self._mark_current_table()
+        self.usage.add_tables([name])
         return True
 
     def open_relation(self, relation: Relation):
@@ -769,8 +815,71 @@ class AppController:
                     self.work_space.current_columns,
                 )
                 self.win.dashboard_page.show_process_view()
+                self.usage_time.note_area()  # the view stays the same between two tools
                 self.log.info(f"Action: {action_name}")
                 return
+
+    def _show_actions(self):
+        self.win.dashboard_page.set_actions([plugin.b_name for plugin in self.apps])
+
+    def add_plugins(self):
+        """Copy plugin files that the user picks into the app, and list them under Actions."""
+        if self._is_busy:
+            return
+        paths, _ = QFileDialog.getOpenFileNames(
+            self.win, "Add Plugins", str(self.START_DIR), "Python Files (*.py)"
+        )
+        try:
+            replaced = [Path(path).name for path in paths if PluginInstaller.replaces(path)]
+        except OSError as e:
+            self.log.error(f"Could not read the plugins: {e}", e)
+            return
+        if not paths or (
+            replaced
+            and not ConfirmDialog.ask(
+                self.win,
+                "Replace Plugins",
+                f"The app already has {', '.join(replaced)}. "
+                "Adding it again replaces the version in the app.",
+                "Replace",
+                "refresh-cw",
+            )
+        ):
+            return
+        self._run_alone(
+            lambda: PluginInstaller.install(paths, self.apps),
+            self._show_added_plugins,
+            lambda error: None,
+            "Adding plugins...",
+            failure_text="Could not add the plugins: ",
+        )
+
+    def _show_added_plugins(self, result: tuple[list, list, list[str]]):
+        open_plugin = self._plugin
+        self.apps, added, problems = result
+        self._show_actions()
+        if open_plugin is not None and open_plugin not in self.apps:
+            self._close_replaced_tool(open_plugin)
+        if added:
+            names = ", ".join(plugin.b_name for plugin in added)
+            self.log.info(f"Added to Actions: {names}")
+        if problems:
+            for problem in problems:
+                self.log.error(f"Plugin not added: {problem}")
+            MessageDialog.show_message(
+                self.win, "Some Plugins Were Not Added", "\n\n".join(problems[: self.MAX_PROBLEMS])
+            )
+
+    def _close_replaced_tool(self, plugin):
+        """Show the new version of the tool that was open, or the table if it has another name."""
+        self._plugin = None
+        dash = self.win.dashboard_page
+        if not dash.is_tool_view():
+            return
+        if any(other.b_name == plugin.b_name for other in self.apps):
+            self.on_action_selected(plugin.b_name)
+        else:
+            self.data.show_current_table()
 
     @staticmethod
     def _result_title(plugin) -> str:
@@ -832,7 +941,7 @@ class AppController:
     def run_active_plugin(self):
         dash = self.win.dashboard_page
         plugin = self._plugin
-        if plugin is None:
+        if plugin is None or self._is_busy:
             return
         if not self.work_space.current_sheet_name:
             self.log.warning("Import or create a table first.")
@@ -844,57 +953,63 @@ class AppController:
 
     def _run_plugin(self, plugin, values: dict[Any, Any], sheet: str):
         """Run a tool on a table and show what it returns, or else only the log."""
+        if self._is_busy:
+            return
         work_space = self.work_space
         if sheet not in work_space.entries:
             self.log.warning(f'The table "{sheet}" is no longer there.')
             return
-        needed = work_space.pending_names() if self._uses_database(plugin) else [sheet]
-        if any(work_space.is_pending(name) for name in needed):
-            try:
-                self.run_and_wait(lambda: work_space.load_sheets(needed), "Loading Excel rows...")
-            except (OSError, ValueError, duckdb.Error) as e:
-                self.log.error(f"Could not load the Excel rows: {short_error(e)}", e)
+        needed = work_space.pending_names() if PluginRunner.uses_database(plugin) else [sheet]
+        loads_rows = any(work_space.is_pending(name) for name in needed)
+        time, run = datetime.now(), PluginRun()
+        cancellation = Cancellation(work_space.interrupt)
+
+        def work():
+            work_space.load_sheets(needed)
+            cancellation.check()
+            df = work_space.get_table_df(sheet)
+            PluginRunner.run(plugin, values, df, work_space.db, run, cancellation)
+
+        def finish(status: str, message: str):
+            rows = f"{run.checked:,} checked" if run.has_started else ""
+            self.tool_result.log_run(RunEntry(status, run.seconds, message, rows, time))
+            if loads_rows:
+                self.data.show_loaded()
+                self.refresh_catalog()
+
+        def show_outcome(_):
+            self.usage.add_run(TOOL)
+            self.usage.add_tables([sheet])
+            if run.frame is None:
+                finish(SUCCESS, f"{plugin.b_name} returned no table")
+                self.tool_result.show_log_only()
+                self.log.warning(f"{plugin.b_name} returned no table.")
                 return
-            self.data.show_loaded()
-            self.refresh_catalog()
-
-        time, start = datetime.now(), perf_counter()
-        checked = 0
-
-        def finish(status: str, message: str, rows: str = ""):
-            self.tool_result.log_run(
-                RunEntry(status, perf_counter() - start, message, rows, time)
+            count = f"{len(run.frame):,} rows"
+            finish(SUCCESS, f"Ran {plugin.b_name} on {sheet}: {count}")
+            self.tool_result.show_result(
+                self._result_title(plugin),
+                run.frame,
+                rerun=lambda: self._run_plugin(plugin, values, sheet),
             )
+            self.log.info(f"Ran {plugin.b_name} — {count}")
 
-        try:
-            PluginSchema.pass_values(plugin, values)
-            df_full = work_space.get_table_df(sheet)
-            checked = len(df_full)
-            df = plugin.start_app(df=df_full, db=work_space.db)
-        except Exception as e:  # a plugin can fail in any way
-            finish(FAILED, f"{plugin.b_name} failed: {e}", f"{checked:,} checked")
+        def show_failure(error: Exception):
+            self.usage.add_failure(TOOL, error)
+            if isinstance(error, TaskCancelled):
+                finish(CANCELLED, f"{plugin.b_name} was cancelled")
+            else:
+                finish(FAILED, f"{plugin.b_name} failed: {short_error(error)}")
             self.tool_result.show_log_only()
-            self.log.error(f"{plugin.b_name} failed: {e}", e)
-            return
-        if not isinstance(df, pd.DataFrame):
-            finish(SUCCESS, f"{plugin.b_name} returned no table", f"{checked:,} checked")
-            self.tool_result.show_log_only()
-            self.log.warning(f"{plugin.b_name} returned no table.")
-            return
-        finish(SUCCESS, f"Ran {plugin.b_name} on {sheet}: {len(df):,} rows", f"{checked:,} checked")
-        self.tool_result.show_result(
-            self._result_title(plugin), df, rerun=lambda: self._run_plugin(plugin, values, sheet)
+
+        self._run_alone(
+            work,
+            show_outcome,
+            show_failure,
+            f"Running {plugin.b_name}...",
+            failure_text=f"{plugin.b_name} failed: ",
+            cancellation=cancellation,
         )
-        self.log.info(f"Ran {plugin.b_name} — {len(df):,} rows")
-
-    @staticmethod
-    def _uses_database(plugin) -> bool:
-        """Whether a tool may read other tables than the one it is given."""
-        try:
-            source = inspect.getsource(type(plugin))
-        except (OSError, TypeError):
-            return True
-        return len(re.findall(r"\bdb\b", source)) > 1  # once is only the argument's name
 
     def run_sql_query(self, sql: str):
         if self._is_busy:
@@ -904,12 +1019,13 @@ class AppController:
         listed = work_space.pending_names_in(sql)  # Excel sheets whose rows are needed now
         time = datetime.now()
         seconds = [0.0]
+        cancellation = Cancellation(work_space.interrupt)
 
         def run() -> SQLOutcome:
             work_space.load_sheets(listed)
             start = perf_counter()
             try:
-                return SQLExecutor.execute(db, sql)
+                return SQLExecutor.execute(db, sql, before_each=cancellation.check)
             finally:
                 seconds[0] = perf_counter() - start
 
@@ -925,6 +1041,8 @@ class AppController:
             self.refresh_catalog()
 
         def show_outcome(outcome: SQLOutcome):
+            self.usage.add_run(SQL)
+            self.usage.add_tables(work_space.tables_named_in(sql))
             frame, affected = outcome.frame, outcome.affected
             counts = []
             if frame is not None:
@@ -947,7 +1065,11 @@ class AppController:
             self.log.info(f"SQL executed on {db_name} — {message}")
 
         def show_failure(error: Exception):
-            log_run(FAILED, short_error(error))
+            self.usage.add_failure(SQL, error)
+            if isinstance(error, TaskCancelled):
+                log_run(CANCELLED, f"Cancelled: {sql.strip()}")
+            else:
+                log_run(FAILED, short_error(error))
             self.sql_result.show_log_only()
             refresh()
 
@@ -957,6 +1079,7 @@ class AppController:
             show_failure,
             f"Running the query on {db_name}...",
             failure_text="SQL error: ",
+            cancellation=cancellation,
         )
 
     def _rerun_sql(self, sql: str):
@@ -1084,11 +1207,7 @@ class AppController:
             ]
 
         def find_existing(request: ExportRequest) -> list[Path]:
-            names = [name for name, _ in tables_for(request)]
-            paths = Exporter.target_paths(request, names)
-            for path in paths:
-                self.databases.check_not_original(path)
-            return [path for path in paths if path.exists()]
+            return self._files_to_replace(request, [name for name, _ in tables_for(request)])
 
         label = ""
         if has_rows:
@@ -1104,15 +1223,67 @@ class AppController:
         )
         if dialog.exec():
             request = dialog.request
-            self._run_alone(
-                lambda: Exporter.export(request, tables_for(request)),
-                self._report_export,
-                lambda error: MessageDialog.show_message(
-                    self.win, "Could Not Export", short_error(error)
-                ),
-                f"Exporting {request.name}...",
-                failure_text="Export failed: ",
-            )
+            count = len(relations) if request.whole_database else 1
+            self._run_export(request, lambda: Exporter.export(request, tables_for(request)), count)
+
+    def export_table(self, relation: Relation):
+        """Export one table or view of the active database, whatever is on screen."""
+        work_space = self.work_space
+        dialog = TableExportDialog(
+            table_name=relation.name,
+            file_name=re.sub(r"[^\w -]+", "_", relation.name),
+            find_existing=lambda request: self._files_to_replace(request, [relation.name]),
+            parent=self.win,
+        )
+        if not dialog.exec():
+            return
+        request = dialog.request
+        was_pending = bool(work_space.pending_names())
+
+        def refresh():
+            if was_pending:  # exporting an Excel sheet loads the rest of its rows
+                self.data.show_loaded()
+                self.refresh_catalog()
+
+        self.usage.add_tables([relation.name])
+        self._run_export(
+            request, lambda: work_space.export_table(relation, request), refresh=refresh
+        )
+
+    def _files_to_replace(self, request: ExportRequest, names: list[str]) -> list[Path]:
+        """Files that an export would overwrite. Raises ValueError if it must not."""
+        paths = Exporter.target_paths(request, names)
+        for path in paths:
+            self.databases.check_not_original(path)
+        return [path for path in paths if path.exists()]
+
+    def _run_export(
+        self,
+        request: ExportRequest,
+        export: Callable[[], list[Path]],
+        table_count: int = 1,
+        refresh: Callable[[], None] = lambda: None,
+    ):
+        """Export in the background. `refresh` runs after it, also if it failed."""
+
+        def on_exported(paths: list[Path]):
+            self.usage.add_run(EXPORT, count=table_count)
+            self.usage.add_format(request.format)
+            refresh()
+            self._report_export(paths)
+
+        def on_failed(error: Exception):
+            self.usage.add_failure(EXPORT, error, table_count)
+            refresh()
+            MessageDialog.show_message(self.win, "Could Not Export", short_error(error))
+
+        self._run_alone(
+            export,
+            on_exported,
+            on_failed,
+            f"Exporting {request.name}...",
+            failure_text="Export failed: ",
+        )
 
     def _report_export(self, paths: list[Path]):
         if len(paths) == 1:

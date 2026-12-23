@@ -3,6 +3,9 @@ from duckdb import DuckDBPyConnection
 
 from models.catalog import quote_name
 
+TRUE_WORDS = {"true", "t", "yes", "y", "1"}
+FALSE_WORDS = {"false", "f", "no", "n", "0"}
+
 
 class CellEditor:
     """Changes single cells. Values are text as typed, and None is an empty cell."""
@@ -55,7 +58,10 @@ class CellEditor:
             return None
         dtype = frame.dtypes.iloc[column]
         if pd.api.types.is_bool_dtype(dtype):
-            return text.strip().lower() in ("true", "1", "yes")
+            word = text.strip().lower()
+            if word not in TRUE_WORDS | FALSE_WORDS:
+                raise ValueError(f'"{text}" is neither true nor false')
+            return word in TRUE_WORDS
         if pd.api.types.is_integer_dtype(dtype):
             return int(text)
         if pd.api.types.is_float_dtype(dtype):

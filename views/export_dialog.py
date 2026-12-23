@@ -32,6 +32,7 @@ class ExportDialog(FramelessDialog):
         "Text (.txt)": "txt",
         "JSON (.json)": "json",
     }
+    TITLE = "Export Data"
 
     def __init__(
         self,
@@ -43,7 +44,7 @@ class ExportDialog(FramelessDialog):
         parent=None,
     ):
         """An empty table_label means that no table with rows is selected."""
-        super().__init__("Export Data", parent)
+        super().__init__(self.TITLE, parent)
         self.setFixedWidth(460)
         self.request: ExportRequest | None = None
         self._find_existing = find_existing
@@ -64,7 +65,7 @@ class ExportDialog(FramelessDialog):
         return heading
 
     def _add_scope(self, table_label: str, database_name: str, table_count: int):
-        self._add_heading("What to export")
+        self.scope_heading = self._add_heading("What to export")
         self.radio_table = QRadioButton(f"Selected table: {table_label or 'none with rows'}")
         self.radio_table.setEnabled(bool(table_label))
         tables = "1 table" if table_count == 1 else f"{table_count:,} tables"
@@ -215,3 +216,29 @@ class ExportDialog(FramelessDialog):
     def _show_error(self, message: str):
         self.error_label.setText(message)
         self.error_label.show()
+
+
+class TableExportDialog(ExportDialog):
+    """Asks how to export one table, which is chosen already."""
+
+    FORMATS = {
+        label: extension for label, extension in ExportDialog.FORMATS.items() if extension != "txt"
+    }
+    TITLE = "Export Table"
+
+    def __init__(
+        self,
+        table_name: str,
+        file_name: str,
+        find_existing: Callable[[ExportRequest], list[Path]],
+        parent=None,
+    ):
+        super().__init__(table_name, file_name, "", 0, find_existing, parent)
+        self.chk_index.hide()
+        self.adjustSize()
+
+    def _add_scope(self, table_label: str, database_name: str, table_count: int):
+        super()._add_scope(table_label, database_name, table_count)
+        self.scope_heading.setText(f"Table: {table_label}")
+        self.radio_table.hide()
+        self.radio_database.hide()

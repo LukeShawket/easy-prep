@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
     QSizeGrip,
     QStatusBar,
 )
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, Qt, pyqtSignal
 
 from views.dashboard_view import DashboardView
 from views.home_view import HomeView
@@ -72,6 +72,11 @@ class MainWindow(QMainWindow):
         self.status_bar.setVisible(is_shown)
         self.corner_grip.setVisible(not is_shown)
         self._place_corner_grip()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self.title_bar.show_maximized_state(self.isMaximized())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

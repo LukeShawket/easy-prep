@@ -20,7 +20,7 @@ class _Task(QRunnable):
     def run(self):
         try:
             result = self.work()
-        except Exception as e:  # reported by whoever started the task
+        except BaseException as e:  # reported by whoever started the task
             self.signals.failed.emit(e)
         else:
             self.signals.succeeded.emit(result)
@@ -58,6 +58,6 @@ class DataWorker:
         self.thread_pool.start(task)
         return task.done
 
-    def wait(self, timeout_ms: int):
-        """Give the tasks that are still running some time to end."""
-        self.thread_pool.waitForDone(timeout_ms)
+    def wait(self, timeout_ms: int) -> bool:
+        """Give the tasks that are still running some time to end. Returns whether they did."""
+        return self.thread_pool.waitForDone(timeout_ms)

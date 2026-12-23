@@ -1,4 +1,6 @@
+import tempfile
 from collections.abc import Callable
+from pathlib import Path
 
 import duckdb
 import pandas as pd
@@ -6,6 +8,7 @@ import pyarrow as pa
 from duckdb import DuckDBPyConnection
 
 from models.catalog import quote_name
+from services.csv_files import CsvFiles
 from services.excel_reader import ColumnKinds, ExcelBook
 from services.parser import Parser
 
@@ -15,14 +18,21 @@ class TableImporter:
 
     DuckDB reads the files itself, so their rows never fill the app's memory.
     Excel sheets pass through it in blocks of rows, and text in another encoding whole.
+    A CSV file that DuckDB can't read well is first copied in a tidier form.
     """
 
     _READERS = {
-        ".csv": "read_csv_auto(?)",
         ".parquet": "read_parquet(?)",
         ".pq": "read_parquet(?)",
         ".json": "read_json_auto(?)",
     }
+    _CSV_READER = "read_csv_auto(?)"
+    # Looks at every row to choose the column types, not only at the first ones
+    _WHOLE_CSV_READER = "read_csv_auto(?, sample_size = -1)"
+    _TIDY_CSV_READER = (
+        "read_csv(?, delim = ',', quote = '\"', escape = '\"', skip = 0, sample_size = -1,"
+        " header = {header})"
+    )
     # Ways to split the lines of a text file into columns, best first. Without skip = 0,
     # DuckDB drops the lines above the first ones that look like a table.
     _TEXT_READERS = ("read_csv_auto(?, skip = 0)", "read_csv_auto(?, skip = 0, delim = ' ')")
@@ -35,9 +45,15 @@ class TableImporter:
     _BLOCK_ROWS = 10_000
 
     @classmethod
-    def create_table(cls, db: DuckDBPyConnection, table_name: str, meta: dict):
-        """Make a table of one entry that Parser.scan_files() found."""
+    def create_table(cls, db: DuckDBPyConnection, table_name: str, meta: dict) -> str:
+        """Make a table of one entry that Parser.scan_files() found.
+
+        Returns what the user should know about the rows, or "".
+        """
         path, ext = meta["path"], meta["ext"]
+        if ext == ".csv":
+            is_stopped = meta.get("is_stopped") or (lambda: False)
+            return cls._create_from_csv(db, table_name, Path(path), is_stopped)
         if ext in cls._READERS:
             cls._create_from_file(db, table_name, cls._READERS[ext], path)
         elif ext == ".txt":
@@ -46,10 +62,73 @@ class TableImporter:
             cls._create_from_sheet(
                 db, table_name, meta.get("copy") or path, meta["sheet_name"], meta.get("is_stopped")
             )
+        return ""
 
     @staticmethod
     def _create_from_file(db, table_name: str, reader: str, path: str):
         db.execute(f"CREATE TABLE {quote_name(table_name)} AS SELECT * FROM {reader}", [path])
+
+    # --- CSV ---
+
+    @classmethod
+    def _create_from_csv(
+        cls, db, table_name: str, path: Path, is_stopped: Callable[[], bool]
+    ) -> str:
+        """Let DuckDB read the file, and look closer only if it fails or would lose something."""
+        error = None
+        try:
+            looks_right, note = cls._inspect_csv(db, path)
+            if looks_right:
+                cls._create_from_file(db, table_name, cls._CSV_READER, str(path))
+                return note
+        except duckdb.Error as e:
+            if is_stopped():
+                raise
+            error = e
+
+        with tempfile.TemporaryDirectory(prefix="easy_prep_") as folder:
+            encoding = CsvFiles.encoding(path)
+            if encoding != CsvFiles.UTF8:
+                copy = Path(folder) / "utf8.csv"
+                CsvFiles.write_utf8(path, copy, encoding, is_stopped)
+                note = cls._create_from_csv(db, table_name, copy, is_stopped)
+                return ". ".join(filter(None, (encoding.note, note)))
+
+            layout = CsvFiles.uneven_layout(path)
+            if error is not None:
+                try:  # a value further down may only not fit the type of the first ones
+                    cls._create_from_file(db, table_name, cls._WHOLE_CSV_READER, str(path))
+                    return ""
+                except duckdb.Error:
+                    if layout is None or is_stopped():
+                        raise error
+            elif layout is None:
+                cls._create_from_file(db, table_name, cls._CSV_READER, str(path))
+                return ""
+            copy = Path(folder) / "tidy.csv"
+            tidy = CsvFiles.write_even(path, copy, layout, is_stopped)
+            reader = cls._TIDY_CSV_READER.format(header=str(tidy.has_header).lower())
+            cls._create_from_file(db, table_name, reader, str(copy))
+            return tidy.note
+
+    @staticmethod
+    def _inspect_csv(db, path: Path) -> tuple[bool, str]:
+        """Whether DuckDB finds the table in a file, and a note on what it leaves out.
+
+        Rows of different lengths make it take them for one column, or skip the header.
+        """
+        delimiter, skipped, has_header, columns = db.execute(
+            "SELECT Delimiter, SkipRows, HasHeader, len(Columns) FROM sniff_csv(?)", [str(path)]
+        ).fetchall()[0]
+        if columns == 1:
+            return False, ""
+        above = CsvFiles.first_rows(path, skipped, delimiter)
+        above = [filled for row in above if (filled := [cell for cell in row if cell.strip()])]
+        if not has_header and any(len(row) > 1 for row in above):
+            return False, ""
+        return True, f"{len(above)} line(s) above the table were left out" if above else ""
+
+    # --- Text ---
 
     @classmethod
     def _create_from_text(cls, db, table_name: str, path: str):

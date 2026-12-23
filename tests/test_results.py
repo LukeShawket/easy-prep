@@ -99,11 +99,13 @@ class LogTest(ResultsTestCase):
     def test_tools_have_a_log_too(self):
         self.controller.on_action_selected("Data Validation")
         self.controller.run_current_view()
+        self.wait()
         split = self.dash.tool_page
         self.assertEqual(self.tabs(split), ["Log", "Result Table"])
         self.assertEqual(self.last_line(split)[1:4:2], ["Success", "3 checked"])
         with mock.patch.object(type(self.controller._plugin), "start_app", side_effect=KeyError("x")):
             self.controller.run_current_view()
+            self.wait()
         self.assertEqual(self.tabs(split), ["Log"])
         self.assertEqual(self.last_line(split)[1], "Failed")
 
@@ -132,10 +134,12 @@ class ResultMenuTest(ResultsTestCase):
     def test_reload_of_a_tool(self):
         self.controller.on_action_selected("Clean & Remove Duplicates")
         self.controller.run_current_view()
+        self.wait()
         view = self.dash.tool_page.table_view
         rows = view.model.page.total_rows
         self.controller.work_space.db.execute("INSERT INTO sales VALUES ('Bern', 9)")
         self.choose(view, "Reload")
+        self.wait()
         self.assertEqual(view.model.page.total_rows, rows + 1)
 
     def test_export_and_print_are_those_of_the_title_bar(self):

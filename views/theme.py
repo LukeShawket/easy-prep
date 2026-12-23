@@ -485,6 +485,12 @@ QLabel#SectionTitle {
     background: transparent;
 }
 
+QLabel#TileValue {
+    font-size: 22px;
+    font-weight: 600;
+    color: $heading;
+}
+
 QLabel#MutedText {
     color: $muted;
     background: transparent;

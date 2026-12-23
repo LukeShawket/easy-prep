@@ -9,7 +9,7 @@ from views.frameless_dialog import FramelessDialog
 
 
 class SettingsWindow(FramelessDialog):
-    """App settings. Changes take effect at once, so there is nothing to confirm."""
+    """App settings. Changes are saved at once, so there is nothing to confirm."""
 
     theme_selected = pyqtSignal(str)
     settings_changed = pyqtSignal(object)  # the new AppSettings
@@ -39,6 +39,15 @@ class SettingsWindow(FramelessDialog):
         self.font_size.setValue(settings.editor_font_size)
         self.font_size.valueChanged.connect(lambda size: self._change(editor_font_size=size))
         self._add_row("SQL editor text size", self.font_size)
+
+        self.start_window = QComboBox()
+        for mode in settings.START_WINDOW_CHOICES:
+            self.start_window.addItem(mode.capitalize(), mode)
+        self.start_window.setCurrentIndex(self.start_window.findData(settings.start_window))
+        self.start_window.currentIndexChanged.connect(
+            lambda: self._change(start_window=self.start_window.currentData())
+        )
+        self._add_row("Window when the app starts", self.start_window)
 
         self._add_heading("Tables")
         self.page_rows = QComboBox()

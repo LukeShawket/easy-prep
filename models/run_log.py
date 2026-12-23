@@ -3,6 +3,7 @@ from datetime import datetime
 
 SUCCESS = "Success"
 FAILED = "Failed"
+CANCELLED = "Cancelled"
 
 
 @dataclass(frozen=True)

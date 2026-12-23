@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import duckdb
@@ -34,8 +35,10 @@ class SQLExecutor:
     )
 
     @classmethod
-    def execute(cls, db: DuckDBPyConnection, sql: str) -> SQLOutcome:
-        """Run every statement of a script, in order."""
+    def execute(
+        cls, db: DuckDBPyConnection, sql: str, before_each: Callable[[], None] = lambda: None
+    ) -> SQLOutcome:
+        """Run every statement of a script, in order. `before_each` can raise to end it."""
         cleaned = (sql or "").strip()
         if not cleaned:
             raise ValueError("SQL query is empty.")
@@ -45,6 +48,7 @@ class SQLExecutor:
 
         frame, affected = None, None
         for number, statement in enumerate(statements, start=1):
+            before_each()
             result = db.execute(statement)
             columns = [(column[0], str(column[1])) for column in result.description or ()]
             is_status = columns in ([], [("Success", "BOOLEAN")])

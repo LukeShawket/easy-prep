@@ -152,6 +152,7 @@ class LazySheetsTest(ExcelTestCase):
     def test_tools_get_every_row(self):
         self.controller.on_action_selected("Data Validation")
         self.controller.run_current_view()
+        self.wait()
         self.assertEqual(self.controller.tool_result.state.runs[0].rows, f"{ROWS:,} checked")
         self.assertEqual(self.work_space.pending_names(), ["stores", "refunds"])
 

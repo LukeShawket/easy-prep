@@ -36,7 +36,7 @@ No interface code, no framework to learn, and nothing to register. Drop a `.py` 
 
 ## Write a plugin
 
-This is the whole plugin from the recording. Save it as `apps/mask_emails.py` and restart the app:
+This is the whole plugin from the recording. Save it as `mask_emails.py` and pick it under **Actions > Add Plugins...**:
 
 ```python
 class MaskEmails:
@@ -61,7 +61,7 @@ class MaskEmails:
 ```
 
 **That's all of it.** Your plugin is now in the **Actions** menu. To share it, send a teammate
-the file for their own `apps/` folder.
+the file to add the same way. The app keeps its own copy in `apps/`, so add the file again after you change it.
 
 ### Use every table, not just the open one
 
@@ -98,7 +98,10 @@ class UnknownCustomers:
 - `"visible_if": {"field": "other_id"}` shows a field only when it matters.
 - What the user picks arrives in `self.inputs`, by `id`.
 
-If a plugin fails, the error goes to the log and the app keeps running. A mistake in the form is reported when the app starts.
+A plugin runs in the background, so the window keeps responding. That also means `start_app` must not
+open windows of its own, for example with PyQt or `plt.show()`: return a DataFrame instead.
+
+If a plugin fails, the error goes to the log and the app keeps running. A mistake in the form is reported when you add it, or when the app starts.
 
 **Learn from working examples.** The tools that come with the app are plugins too. Start with
 [`data_validation.py`](apps/data_validation.py), which is 50 lines, or [`clean_data.py`](apps/clean_data.py) for a longer form.
@@ -128,7 +131,8 @@ Drop it on the window and pick the files and Excel sheets you want.
 
 - **Quick:** a 10-million-row CSV (411 MB) opened in under 2 seconds on our development PC
 - **Safe:** you work on copies, and the app won't overwrite the files you import
-- **Private:** no account, no telemetry, no cloud
+- **Private:** no account, no telemetry, no cloud. The usage report on the Home page is counted on your
+  own computer, in `.easyprep/usage.json` in your user folder. Delete that file to start over
 
 ### Clean and edit without code
 
@@ -139,6 +143,7 @@ Drop it on the window and pick the files and Excel sheets you want.
 ### Hand over the result
 
 - Export to Excel, CSV, Parquet, JSON or text
+- Right-click a single table to export just that one
 - Export a whole database as **one Excel workbook with a sheet per table**
 - Save your work as a `.duckdb` file, or print it
 

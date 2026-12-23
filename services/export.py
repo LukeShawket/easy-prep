@@ -20,6 +20,12 @@ class Exporter:
     _NOT_IN_SHEET_NAMES = r"[\[\]:*?/\\\x00-\x1f]"
     _NOT_IN_CELLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
     _RESERVED_FILE_NAMES = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)(\..*)?", re.IGNORECASE)
+    # How DuckDB is told to write a format
+    _COPY_OPTIONS = {
+        "csv": "FORMAT csv",
+        "parquet": "FORMAT parquet",
+        "json": "FORMAT json, ARRAY true",
+    }
     MAX_SHEET_NAME = 31
     MAX_SHEET_ROWS = 1_048_576
     MAX_SHEET_COLUMNS = 16_384
@@ -49,6 +55,31 @@ class Exporter:
         for path, table in zip(paths, tables):
             cls._write_whole(path, lambda partial, table=table: cls._write(partial, request, [table]))
         return paths
+
+    @classmethod
+    def export_relation(
+        cls, db: duckdb.DuckDBPyConnection, name: str, sql_ref: str, request: ExportRequest
+    ) -> list[Path]:
+        """Write one table or view, given as a quoted SQL reference, and return the file.
+
+        DuckDB writes the file itself, so the rows never fill the app's memory. Only Excel
+        files need them there.
+        """
+        if request.format not in cls._COPY_OPTIONS:
+            read = lambda: db.execute(f"SELECT * FROM {sql_ref}").df()  # noqa: E731
+            return cls.export(request, [(name, read)])
+        (path,) = cls.target_paths(request, [name])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        options = cls._COPY_OPTIONS[request.format]
+        if request.format == "csv":
+            options += f", HEADER {str(request.include_header).lower()}"
+
+        def write(partial: Path):
+            target = str(partial).replace("'", "''")
+            db.execute(f"COPY (SELECT * FROM {sql_ref}) TO '{target}' ({options})")
+
+        cls._write_whole(path, write)
+        return [path]
 
     @staticmethod
     def export_text(text: str, path: str | Path):

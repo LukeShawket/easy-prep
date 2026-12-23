@@ -11,6 +11,7 @@ class LogBar(QWidget):
     """Shows the last log entry at the bottom of the window. Errors can be copied."""
 
     copy_requested = pyqtSignal()
+    cancel_requested = pyqtSignal()
 
     ICONS = {
         INFO: ("info", "muted"),
@@ -39,6 +40,12 @@ class LogBar(QWidget):
         self.btn_copy.clicked.connect(lambda: self.copy_requested.emit())
         self.btn_copy.hide()
 
+        self.btn_cancel = IconButton("x", "Stop what is running", "Cancel")
+        self.btn_cancel.setObjectName("BarButton")
+        self.btn_cancel.setFixedHeight(22)
+        self.btn_cancel.clicked.connect(lambda: self.cancel_requested.emit())
+        self.btn_cancel.hide()
+
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 2, 4, 2)
         layout.setSpacing(8)
@@ -47,6 +54,7 @@ class LogBar(QWidget):
         layout.addWidget(self.message, 1)
         layout.addWidget(self.time)
         layout.addWidget(self.btn_copy)
+        layout.addWidget(self.btn_cancel)
 
         self._copied_timer = QTimer(self)
         self._copied_timer.setSingleShot(True)
@@ -66,6 +74,9 @@ class LogBar(QWidget):
     def set_busy(self, is_busy: bool):
         self.icon.setVisible(not is_busy)
         self.spinner.setVisible(is_busy)
+
+    def show_cancel(self, is_shown: bool):
+        self.btn_cancel.setVisible(is_shown)
 
     def confirm_copy(self):
         self.btn_copy.set_icon("check", "Copied")

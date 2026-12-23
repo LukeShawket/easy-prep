@@ -1,5 +1,6 @@
 """The loading animation runs while a slow task does, and the window stays responsive."""
 
+import threading
 import time
 from unittest import mock
 
@@ -120,6 +121,88 @@ class LoadingTest(AppTestCase):
             self.controller.run_sql_query("SELECT 1")
             self.wait_until(lambda: not self.bar.spinner.isVisible())
         self.assertNotIn(mock.call(True), lock.call_args_list)
+
+    # --- Tools ---
+
+    def start_tool(self, start_app):
+        """Run a tool with other code in it."""
+        self.open(self.small_file)
+        self.controller.on_action_selected("Data Validation")
+        patch = mock.patch.object(type(self.controller._plugin), "start_app", start_app)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.controller.run_current_view()
+
+    def tool_log(self) -> list[str]:
+        return [run.status for run in self.controller.tool_result.state.runs]
+
+    def test_slow_tool_shows_the_animation_and_runs_off_the_window_thread(self):
+        threads = []
+
+        def slow(plugin, df=None, db=None):
+            threads.append(threading.current_thread())
+            time.sleep(0.8)
+            return df
+
+        self.start_tool(slow)
+        self.assertTrue(self.bar.spinner.isVisible())
+        self.assertFalse(self.window.centralWidget().isEnabled())
+        self.assertIn("Running Data Validation", self.bar.message.full_text())
+        angles, freeze = self.watch_until_idle()
+        self.assertGreater(len(angles), 5)
+        self.assertLess(freeze, LONGEST_FREEZE)
+        self.assertIsNot(threads[0], threading.main_thread())
+        self.assert_idle()
+        self.assertEqual(self.window.dashboard_page.tool_page.table_view.model.rowCount(), 1)
+
+    def test_a_tool_that_fails_or_exits_ends_the_animation(self):
+        for error in (KeyError("x"), SystemExit(1)):
+            with self.subTest(error):
+
+                def fail(plugin, df=None, db=None, error=error):
+                    raise error
+
+                self.start_tool(fail)
+                self.wait_until(lambda: not self.bar.spinner.isVisible())
+                self.assert_idle()
+                self.assertEqual(self.tool_log()[0], "Failed")
+                self.assertTrue(self.bar.btn_copy.isVisible())
+
+    def test_a_cancelled_tool_shows_no_result(self):
+        self.start_tool(lambda plugin, df=None, db=None: (time.sleep(1), df)[1])
+        self.wait_until(self.bar.btn_cancel.isVisible)
+        self.bar.btn_cancel.click()
+        self.wait_until(lambda: not self.bar.spinner.isVisible())
+        self.assert_idle()
+        self.assertEqual(self.tool_log(), ["Cancelled"])
+        self.assertFalse(self.window.dashboard_page.tool_page.has_table)
+
+    # --- Cancelling ---
+
+    def test_a_query_can_be_cancelled(self):
+        self.open(self.small_file)
+        self.assertFalse(self.bar.btn_cancel.isVisible())
+        self.controller.run_sql_query(SLOW_SQL.replace("(300)", "(300000)") + "; DROP TABLE small")
+        self.wait_until(self.bar.btn_cancel.isVisible)
+        start = time.monotonic()
+        self.bar.btn_cancel.click()
+        self.wait_until(lambda: not self.bar.spinner.isVisible())
+        self.assertLess(time.monotonic() - start, 5)
+        self.assert_idle()
+        self.assertFalse(self.bar.btn_cancel.isVisible())
+        self.assertEqual(self.controller.sql_result.state.runs[0].status, "Cancelled")
+        # The rest of the script didn't run, and the database still works
+        self.controller.run_sql_query("SELECT * FROM small")
+        self.wait_until(lambda: not self.bar.spinner.isVisible())
+        self.assertEqual(self.window.dashboard_page.sql_page.table_view.model.rowCount(), 1)
+
+    def test_loading_a_file_offers_no_cancel(self):
+        self.slow_down()
+        self.controller.parse_file(str(self.small_file))
+        self.wait_until(lambda: self.controller.log._is_slow)
+        self.assertTrue(self.bar.spinner.isVisible())
+        self.assertFalse(self.bar.btn_cancel.isVisible())
+        self.watch_until_idle()
 
     def test_closing_during_a_query_stops_it(self):
         self.open(self.small_file)
