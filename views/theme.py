@@ -589,6 +589,10 @@ QTabBar#ViewTabs::tab:selected {
     border-bottom-color: $accent;
 }
 
+QTabBar#ViewTabs::tab:disabled {
+    color: $border_strong;
+}
+
 QPushButton#TabClose {
     border: none;
     padding: 0px;

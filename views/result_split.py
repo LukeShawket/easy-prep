@@ -6,7 +6,6 @@ from PyQt6.QtWidgets import (
     QLabel,
     QSplitter,
     QStackedWidget,
-    QTabBar,
     QVBoxLayout,
     QWidget,
 )
@@ -15,13 +14,14 @@ from models.run_log import RunEntry
 from views.icons import IconButton
 from views.run_log_view import RunLogView
 from views.table_view import DataTableView
+from views.view_tabs import ViewTabs
 
 
 class ResultSplit(QSplitter):
     """A view with a results panel, which slides up from the bottom.
 
     The panel has a tab with a log of what was run, and one with the resulting table.
-    The table's tab is hidden if there is no such table.
+    The second one can't be opened while there is no such table.
     """
 
     LOG_TAB = 0
@@ -54,12 +54,7 @@ class ResultSplit(QSplitter):
         self.clear()
 
     def _build_panel(self) -> QFrame:
-        self.tabs = QTabBar()
-        self.tabs.setObjectName("ViewTabs")
-        self.tabs.setDrawBase(False)
-        self.tabs.setExpanding(False)
-        self.tabs.addTab("Log")
-        self.tabs.addTab("Result Table")
+        self.tabs = ViewTabs("Log", "Result")
         self.pages = QStackedWidget()
         self.pages.addWidget(self.log_view)
         self.pages.addWidget(self.table_view)
@@ -108,7 +103,7 @@ class ResultSplit(QSplitter):
     def _show_tabs(self, title: str, has_table: bool):
         self.title.setText(title)
         self.has_table = has_table
-        self.tabs.setTabVisible(self.TABLE_TAB, has_table)
+        self.tabs.setTabEnabled(self.TABLE_TAB, has_table)
         self.tabs.setCurrentIndex(self.TABLE_TAB if has_table else self.LOG_TAB)
         self.pages.setCurrentIndex(self.tabs.currentIndex())
         self.panel.show()
@@ -125,7 +120,7 @@ class ResultSplit(QSplitter):
         self._set_open(not self.is_open)
 
     def _on_tab_clicked(self, index: int):
-        if index >= 0 and not self.is_open:
+        if index >= 0 and self.tabs.isTabEnabled(index) and not self.is_open:
             self.toggle()
 
     # --- Sliding ---

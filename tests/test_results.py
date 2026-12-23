@@ -27,7 +27,14 @@ class ResultsTestCase(AppTestCase):
         self.wait_until(lambda: not self.window.log_bar.spinner.isVisible())
 
     def tabs(self, split) -> list[str]:
-        return [split.tabs.tabText(i) for i in range(2) if split.tabs.isTabVisible(i)]
+        """The tabs that can be opened. Both are always in sight, next to each other."""
+        bar = split.tabs
+        self.assertFalse(bar.usesScrollButtons())
+        self.assertGreaterEqual(bar.width(), bar.sizeHint().width())
+        for index in range(2):
+            self.assertTrue(bar.isTabVisible(index))
+            self.assertTrue(bar.rect().contains(bar.tabRect(index)))
+        return [bar.tabText(i) for i in range(2) if bar.isTabEnabled(i)]
 
     def last_line(self, split) -> list[str]:
         log = split.log_view.log
@@ -45,7 +52,7 @@ class LogTest(ResultsTestCase):
     def test_a_query_with_rows_shows_both_tabs(self):
         self.run_sql("SELECT * FROM sales")
         split = self.dash.sql_page
-        self.assertEqual(self.tabs(split), ["Log", "Result Table"])
+        self.assertEqual(self.tabs(split), ["Log", "Result"])
         self.assertIs(split.pages.currentWidget(), split.table_view)
         _, status, duration, rows, message = self.last_line(split)
         self.assertEqual((status, rows), ("Success", "3 checked"))
@@ -74,9 +81,17 @@ class LogTest(ResultsTestCase):
 
     def test_changes_with_returning_and_queries_without_rows_keep_the_table(self):
         self.run_sql("DELETE FROM sales WHERE city = 'Oslo' RETURNING price")
-        self.assertEqual(self.tabs(self.dash.sql_page), ["Log", "Result Table"])
+        self.assertEqual(self.tabs(self.dash.sql_page), ["Log", "Result"])
         self.run_sql("SELECT * FROM sales WHERE price > 100")
-        self.assertEqual(self.tabs(self.dash.sql_page), ["Log", "Result Table"])
+        self.assertEqual(self.tabs(self.dash.sql_page), ["Log", "Result"])
+
+    def test_the_result_tab_appears_without_hiding_the_log(self):
+        """The row of tabs used to keep the width it had with only the log in it."""
+        self.run_sql("CREATE TABLE a (b INT)")
+        self.assertEqual(self.tabs(self.dash.sql_page), ["Log"])
+        self.run_sql("SELECT * FROM sales")
+        self.assertEqual(self.tabs(self.dash.sql_page), ["Log", "Result"])
+        self.assertIs(type(self.dash.sql_page), type(self.dash.tool_page))
 
     def test_errors_go_to_the_log(self):
         self.run_sql("SELECT nope FROM sales")
@@ -94,14 +109,14 @@ class LogTest(ResultsTestCase):
         self.assertEqual(self.dash.sql_page.log_view.log.rowCount(), 1)
         self.controller.select_database(first)
         self.assertIn("SELECT 1", self.last_line(self.dash.sql_page)[4])
-        self.assertEqual(self.tabs(self.dash.sql_page), ["Log", "Result Table"])
+        self.assertEqual(self.tabs(self.dash.sql_page), ["Log", "Result"])
 
     def test_tools_have_a_log_too(self):
         self.controller.on_action_selected("Data Validation")
         self.controller.run_current_view()
         self.wait()
         split = self.dash.tool_page
-        self.assertEqual(self.tabs(split), ["Log", "Result Table"])
+        self.assertEqual(self.tabs(split), ["Log", "Result"])
         self.assertEqual(self.last_line(split)[1:4:2], ["Success", "3 checked"])
         with mock.patch.object(type(self.controller._plugin), "start_app", side_effect=KeyError("x")):
             self.controller.run_current_view()

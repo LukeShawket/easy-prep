@@ -7,6 +7,7 @@ from models.sql_script import SqlScript
 from views.confirm_dialog import ConfirmDialog
 from views.icons import IconButton
 from views.sql_editor_view import SQLEditor
+from views.view_tabs import ViewTabs
 
 
 class SqlTabs(QWidget):
@@ -23,12 +24,7 @@ class SqlTabs(QWidget):
         super().__init__(parent)
         self._scripts: list[SqlScript] = []
 
-        self.bar = QTabBar()
-        self.bar.setObjectName("ViewTabs")
-        self.bar.setDrawBase(False)
-        self.bar.setExpanding(False)
-        self.bar.setUsesScrollButtons(True)
-        self.bar.setElideMode(Qt.TextElideMode.ElideRight)
+        self.bar = ViewTabs(can_scroll=True)
         self.bar.currentChanged.connect(self._on_tab_changed)
         self.btn_new = IconButton("plus", "New SQL tab (Ctrl+T)")
         self.btn_new.setObjectName("BarButton")
