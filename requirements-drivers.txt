@@ -1,0 +1,7 @@
+# Optional: only for these kinds of servers. The app says which one is missing.
+# PostgreSQL, MySQL, MariaDB, SQLite and DuckDB need none of them.
+sqlalchemy>=2.0          # SQL Server, Oracle, Snowflake and SQLAlchemy URLs
+pymssql                  # SQL Server
+oracledb                 # Oracle
+snowflake-sqlalchemy     # Snowflake
+pyodbc                   # IBM Informix and other ODBC databases, and Windows sign-in to SQL Server

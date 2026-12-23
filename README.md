@@ -31,14 +31,14 @@ the file and waits, because running it means a terminal, a file path and a setti
 | :--- | :--- |
 | A list of the inputs you need | The form, with column pickers, sliders, dates and required fields |
 | A function that takes a table and returns one | Opening CSV, Excel, JSON, Parquet and DuckDB files |
-| | Showing the result, with filtering, sorting, editing and undo |
+| | Showing the result, with filtering, sorting and undo |
 | | Exporting, printing and a log of every run |
 
 No interface code, no framework to learn, and nothing to register. Drop a `.py` file in a folder and it's in the menu.
 
 ## Write a plugin
 
-This is the whole plugin from the recording. Save it as `mask_emails.py`, open **Actions > Add Plugins...**, pick it with
+This is the whole plugin from the recording. Save it as `mask_emails.py`, open **Actions > Choose Tool > Add Plugins...**, pick it with
 **Add Plugin** and press **Apply**:
 
 ```python
@@ -63,7 +63,7 @@ class MaskEmails:
         return df
 ```
 
-**That's all of it.** Your plugin is now in the **Actions** menu. To share it, send a teammate
+**That's all of it.** Your plugin is now in the **Actions** tab. To share it, send a teammate
 the file to add the same way. The app keeps its own copy in `apps/`, so add the file again after you change it.
 
 The same window hides tools you don't need from the menu, and removes the ones you added.
@@ -143,14 +143,25 @@ Drop it on the window and pick the files and Excel sheets you want.
 - **Private:** no account, no telemetry, no cloud. The usage report on the Home page is counted on your
   own computer, in `.easyprep/usage.json` in your user folder. Delete that file to start over
 
-### Bring in tables from a live database
+### Work with your database servers
 
-Press the plug icon to connect to **PostgreSQL**, **MySQL** or **SQLite**, and pick up to 10 tables at a time from
-any of its schemas. They are copied into your workspace.
+Press the plug icon, or click a saved server in the panel or on the Home page. Pick tables from any schema, then choose:
 
-- **Read-only, always:** Retlik can't change anything in the database you connect to
-- Passwords go into your system's own password store, never into a file of the app
-- The first connection of each kind downloads a DuckDB extension, which needs internet access once
+- **Copy** them into your workspace, which is the default. The copies are yours to change.
+- **Use them live**, up to 10 per server. They stay where they are, and you can browse them, run tools on them and
+  join them with your own files: `SELECT * FROM orders JOIN shop_live.public.customers USING (id)`
+
+| Server | What it needs |
+| :--- | :--- |
+| PostgreSQL, MySQL, MariaDB, SQLite, DuckDB | Nothing. The first connection of a kind may download a DuckDB extension |
+| SQL Server, Oracle, Snowflake | A Python driver. The app shows the command that installs it |
+| IBM Informix, other ODBC databases | `pyodbc`, and the ODBC driver of the database's maker |
+| Anything else with a SQLAlchemy dialect | The package with that dialect |
+
+- **Your permissions count:** if your account may write, SQL can change live tables, and **Copy to Server...** and **Save**
+  can add new ones. If it may only read, the app says so and changes nothing
+- Live tables of servers that need a driver are read whole each time you open or query them, so copy very large ones
+- With **Remember credentials**, passwords go into your system's own password store, never into a file of the app
 
 ### Keep tables apart with schemas
 
@@ -217,7 +228,7 @@ Then drop a file on the window. That's it.
 ### Your first five minutes
 
 1. **Drop in a folder** with a few data files and press **Import**.
-2. Open **Actions** and run *Data Validation*. You've just used a plugin.
+2. Open the **Actions** tab and run *Data Validation*. You've just used a plugin.
 3. **Save the Mask Emails example** above as `apps/mask_emails.py` and restart. It's in the menu.
 4. Change something in it, such as the label or the default, and restart to see the form follow.
 5. Press the **Export** icon and save the result.
@@ -261,6 +272,7 @@ Retlik is young, and early feedback makes the biggest difference.
 
 To run the tests: `python -m unittest discover -s tests -t .`
 (those for PostgreSQL and MySQL need a server: see `tests/test_connections.py`)
+SQL Server, Oracle, Snowflake and Informix are not covered by tests against a real server yet.
 To measure memory use: `python tools/profile_memory.py` (needs `pip install psutil`)
 
 ## License

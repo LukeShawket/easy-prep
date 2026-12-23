@@ -30,7 +30,7 @@ class SchemasTest(ClickTestCase):
         """Save what is on screen, in the schema that is offered first or in another one."""
 
         def fill_in(dialog):
-            self.assertEqual(dialog.schema, "main")
+            self.assertEqual(dialog.target.schema, "main")
             dialog.name_input.setText(name)
             if schema:
                 self.choose(dialog.schema_combo, schema)
