@@ -28,7 +28,7 @@ Copy-Item (Join-Path $root "tests") $app -Recurse
 Copy-Item (Join-Path $root "README.md") $app
 Push-Location $app
 $env:QT_QPA_PLATFORM = "offscreen"
-& "$app\python\python.exe" -m unittest tests.test_startup tests.test_tools tests.test_isolated_tools tests.test_add_plugins tests.test_export
+& "$app\python\python.exe" -m unittest tests.test_startup tests.test_tools tests.test_isolated_tools tests.test_add_plugins tests.test_export tests.test_originals
 $code = $LASTEXITCODE
 Pop-Location
 Remove-Item "$app\tests" -Recurse -Force
