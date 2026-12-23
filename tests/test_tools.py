@@ -7,7 +7,7 @@ import pandas as pd
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 
-from apps.split_by_delimiter import SplitByDelimiter
+from apps.split_by_delimiter import SplitCombine
 from tests.clicks import ClickTestCase
 
 
@@ -59,9 +59,12 @@ class BuiltInToolsTest(ClickTestCase):
         self.choose_tool("Data Validation")
         rows = self.run_tool()
         self.assertEqual(list(rows["Column"]), ["a", "b"])
-        self.assertEqual(list(rows["Empty Fields"]), [0, 1])
-        self.assertEqual(list(rows["Uniqueness"]), [1, 1])
-        self.assertEqual(rows["Range"][0], "1 - 3")
+        self.assertEqual(list(rows["Empty"]), [0, 1])
+        self.assertEqual((rows["Smallest"][0], rows["Largest"][0]), ("1", "3"))
+        self.pick("mode", "Check my rules, and list the cells that break them")
+        self.field("low").input.setText("2")
+        rows = self.run_tool()
+        self.assertEqual(rows["Problem"][0], "Smaller than 2")
 
     def test_find_and_replace(self):
         self.open_rows("a,b\nParis,1\nparis nord,2\n")
@@ -97,10 +100,10 @@ class BuiltInToolsTest(ClickTestCase):
         self.assertEqual(rows.iloc[0].tolist(), ["A", 10, 5])
 
     def test_split_values_at_every_delimiter(self):
-        for mark, label in SplitByDelimiter.input_schema[1]["options"]:
+        for mark, label in SplitCombine.input_schema[1]["options"][:-2]:
             with self.subTest(label):
                 self.open_rows(f'id,tags,note\n1,"x{mark}y {mark} z",a\n2,"p{mark}q",b\n3,,c\n')
-                self.choose_tool("Split by Delimiter")
+                self.choose_tool("Split & Combine")
                 self.choose(self.field("delimiter").input, label)
                 rows = self.run_tool()
                 self.assertEqual(list(rows.columns), ["id", "tags_1", "tags_2", "tags_3", "note"])
@@ -110,29 +113,30 @@ class BuiltInToolsTest(ClickTestCase):
 
     def test_split_only_the_chosen_column_and_keep_it(self):
         self.open_rows("a,b,a_1\nx|y,p|q,old\n")
-        self.choose_tool("Split by Delimiter")
+        self.choose_tool("Split & Combine")
         self.choose(self.field("delimiter").input, "Pipe  |")
         self.tick("columns", "a")
         self.click(self.field("keep").input)
         rows = self.run_tool()
-        self.assertEqual(list(rows.columns), ["a", "a_1_new", "a_2", "b", "a_1"])
+        self.assertEqual(list(rows.columns), ["a", "a_1_2", "a_2", "b", "a_1"])
         self.assertEqual(rows.iloc[0].tolist(), ["x|y", "x", "y", "p|q", "old"])
 
     def test_split_without_the_delimiter_says_so(self):
         self.open_rows("a,b\nx,1\n")
-        self.choose_tool("Split by Delimiter")
+        self.choose_tool("Split & Combine")
         self.choose(self.field("delimiter").input, "Pipe  |")
         self.click(self.dash.btn_run)
         self.settle()
         self.assertIn('there is no "|" in any text column', self.message)
 
-    def test_put_a_delimiter_between_columns(self):
+    def test_combine(self):
         self.open_rows("a,b\n1,2\n")
-        self.choose_tool("Split by Delimiter")
-        self.click(self.field("mode").buttons.button(1))
-        self.assertFalse(self.field("keep").isVisible())
+        self.choose_tool("Split & Combine")
+        self.assertFalse(self.field("new_name").isVisible())
+        self.pick("mode", "Combine columns into one")
+        self.assertTrue(self.field("new_name").isVisible())
         self.choose(self.field("delimiter").input, "Semicolon  ;")
-        self.assertEqual(self.run_tool().values.tolist(), [[1, ";", 2]])
+        self.assertEqual(self.run_tool().values.tolist(), [["1;2"]])
 
 
 class _EveryField:

@@ -140,6 +140,8 @@ class AppController:
         tb.act_import_files.triggered.connect(self.import_into_current_db)
         tb.act_import_folder.triggered.connect(self.import_folder_into_current_db)
         tb.act_export_data.triggered.connect(self.open_export_dialog)
+        tb.btn_quick_export.clicked.connect(self.quick_export)
+        tb.show_quick_export(self.memory.settings.quick_export_rows)
         tb.btn_print.clicked.connect(self.open_print_dialog)
         tb.btn_add_plugins.clicked.connect(self.open_plugins_window)
         tb.btn_settings.clicked.connect(self.open_settings)
@@ -753,6 +755,7 @@ class AppController:
         old = self.memory.settings
         self.memory.set_settings(settings)
         self.log.apply_settings(settings)
+        self.win.title_bar.show_quick_export(settings.quick_export_rows)
         if settings.editor_font_size != old.editor_font_size:
             theme_manager.set_editor_font_size(settings.editor_font_size)
         if settings.page_rows != old.page_rows:
@@ -1744,6 +1747,46 @@ class AppController:
             count = len(relations) if request.whole_database else 1
             self._run_export(request, lambda: Exporter.export(request, tables_for(request)), count)
 
+    def quick_export(self):
+        """Save the table or result on screen as a CSV file in Downloads, without questions.
+
+        The settings say whether that is the page that is shown, or every page.
+        """
+        if self._is_busy:
+            return
+        work_space, grid = self.work_space, self._visible_grid()
+        if grid.state.content is None:
+            grid = self.data  # no results yet, so the table that is open
+        content, page = grid.state.content, grid.view.model.page
+        if content is None or page.rows.empty:
+            self.log.warning("Nothing to export — there are no rows here.")
+            return
+        is_all = self.memory.settings.quick_export_rows == "all"
+        name = re.sub(r"[^\w. -]+", "_", self._suggested_name(grid)).strip(". ") or "export"
+        count = 0
+
+        def read() -> pd.DataFrame:
+            nonlocal count
+            rows = work_space.read_all(content) if is_all else page.rows.infer_objects()
+            count = len(rows)
+            return rows
+
+        was_pending = bool(work_space.pending_names())
+
+        def refresh():
+            if is_all and was_pending:  # that loads the rest of an Excel sheet
+                self.data.show_loaded()
+                self.refresh_catalog()
+
+        def report(paths: list[Path]):
+            which = "all" if is_all else "the visible"
+            self.log.info(f"Exported {which} {count:,} rows to {paths[0]}")
+
+        request = ExportRequest(Exporter.unused_name(self.START_DIR, name, "csv"), self.START_DIR, "csv")
+        self._run_export(
+            request, lambda: Exporter.export(request, [(name, read)]), refresh=refresh, report=report
+        )
+
     def export_table(self, relation: Relation):
         """Export one table or view of the active database, whatever is on screen."""
         work_space = self.work_space
@@ -1788,14 +1831,18 @@ class AppController:
         export: Callable[[], list[Path]],
         table_count: int = 1,
         refresh: Callable[[], None] = lambda: None,
+        report: Callable[[list[Path]], None] | None = None,
     ):
-        """Export in the background. `refresh` runs after it, also if it failed."""
+        """Export in the background. `refresh` runs after it, also if it failed.
+
+        `report` tells the user about the files, instead of the usual message.
+        """
 
         def on_exported(paths: list[Path]):
             self.usage.add_run(EXPORT, count=table_count)
             self.usage.add_format(request.format)
             refresh()
-            self._report_export(paths)
+            (report or self._report_export)(paths)
 
         def on_failed(error: Exception):
             self.usage.add_failure(EXPORT, error, table_count)

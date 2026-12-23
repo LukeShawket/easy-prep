@@ -59,6 +59,25 @@ class SettingsWindow(FramelessDialog):
         )
         self._add_row("Rows shown per page", self.page_rows)
 
+        self._add_heading("Quick export")
+        self.quick_export_rows = QComboBox()
+        for rows in settings.QUICK_EXPORT_CHOICES:
+            self.quick_export_rows.addItem(f"{rows.capitalize()} rows", rows)
+        self.quick_export_rows.setCurrentIndex(
+            self.quick_export_rows.findData(settings.quick_export_rows)
+        )
+        self.quick_export_rows.currentIndexChanged.connect(
+            lambda: self._change(quick_export_rows=self.quick_export_rows.currentData())
+        )
+        self._add_row("Rows to export", self.quick_export_rows)
+        note = QLabel(
+            "Visible rows are those on the page you see. All rows are those of every page. "
+            "Both keep your filter and sorting."
+        )
+        note.setObjectName("MutedText")
+        note.setWordWrap(True)
+        self.body.addWidget(note)
+
         self._add_heading("Messages")
         self.show_log_bar = QCheckBox("Show the bar with messages and errors at the bottom")
         self.show_log_bar.setChecked(settings.show_log_bar)

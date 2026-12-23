@@ -45,6 +45,16 @@ class Exporter:
         ]
 
     @classmethod
+    def unused_name(cls, folder: Path, name: str, extension: str) -> str:
+        """The name itself, or with a number if there is a file with it."""
+        base = f"{name}_" if cls._RESERVED_FILE_NAMES.fullmatch(name) else name
+        candidate, number = base, 2
+        while (folder / f"{candidate}.{extension}").exists():
+            candidate = f"{base} ({number})"
+            number += 1
+        return candidate
+
+    @classmethod
     def export(cls, request: ExportRequest, tables: list[ExportTable]) -> list[Path]:
         """Write the tables, and return the files."""
         paths = cls.target_paths(request, [name for name, _ in tables])

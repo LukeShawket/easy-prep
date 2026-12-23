@@ -10,10 +10,18 @@ BUILT_IN = frozenset(
     {
         "clean_data",
         "column_types",
+        "compare_tables",
         "data_validation",
+        "date_parts",
+        "fill_empty",
         "find_replace",
         "group_aggregate",
+        "join_tables",
+        "mask_data",
         "split_by_delimiter",
+        "stack_tables",
+        "top_rows",
+        "unpivot",
     }
 )
 

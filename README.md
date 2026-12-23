@@ -127,7 +127,7 @@ only one process have a database open.
 If a plugin fails, the error goes to the log and the app keeps running. A mistake in the form is reported when you add it, or when the app starts.
 
 **Learn from working examples.** The tools that come with the app are plugins too. Start with
-[`data_validation.py`](apps/data_validation.py), which is 50 lines, or [`clean_data.py`](apps/clean_data.py) for a longer form.
+[`top_rows.py`](apps/top_rows.py), which is short, or [`join_tables.py`](apps/join_tables.py) for one that uses other tables.
 
 > Plugins are ordinary Python and can do anything Python can. Only add ones you trust.
 
@@ -186,10 +186,27 @@ database and choose **New Schema...**, then pick it when you save a result.
 
 - Filter millions of rows with a condition such as `price > 10 AND city = 'Paris'`
 - Edit cells, rename columns, change types, and drop rows or columns, with undo and redo
-- Use the built-in tools: **Clean & Remove Duplicates**, **Find & Replace**, **Change Types & Rename**, **Group & Pivot**, **Data Validation** and **Split by Delimiter**
+- Use the built-in tools, right from the **Actions** tab:
+
+| Tool | What it does |
+| :--- | :--- |
+| **Join Tables** | Look up matching rows in another table, like VLOOKUP but for whole tables. Also finds the rows without a match |
+| **Stack Tables** | Put tables below each other, such as one file for every month |
+| **Compare Tables** | List what was added, removed and changed since an older version |
+| **Data Validation** | Report likely problems in every column, or list each cell that breaks your rules |
+| **Clean & Remove Duplicates** | Trim text, fix capitals, drop empty and repeated rows |
+| **Fill Empty Cells** | With a value, the cell above or below, or an average |
+| **Split & Combine** | Split `x\|y\|z` into columns or rows, or combine columns into one |
+| **Extract Date Parts** | Add the year, month, weekday and so on of a date |
+| **Group & Pivot** and **Unpivot Columns** | Summarize groups, and turn columns into rows |
+| **Keep Top Rows** | Such as the last order of every customer |
+| **Mask Sensitive Data** | Hide names, emails and card numbers before you share |
+| **Find & Replace**, **Change Types & Rename** | For the rest |
+
 
 ### Hand over the result
 
+- **Quick export:** one click saves the rows you see as a CSV file in Downloads. The settings can switch it to all rows
 - Export to Excel, CSV, Parquet, JSON or text
 - Right-click a single table to export just that one
 - Export a whole database as **one Excel workbook with a sheet per table**

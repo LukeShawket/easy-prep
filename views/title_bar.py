@@ -101,6 +101,8 @@ class CustomTitleBar(WindowTitleBar):
         self.act_export_data, self.act_export_logs = self._add_menu(
             self.btn_export, "Data...", "Logs and Errors..."
         )
+        self.btn_quick_export = IconButton("file-down", "")
+        self.show_quick_export("visible")
         self.btn_print = IconButton("printer", "Print the table, result or SQL query on screen")
         self.btn_add_plugins = IconButton(
             "blocks", "Add plugins, or hide and remove the ones you have"
@@ -115,6 +117,7 @@ class CustomTitleBar(WindowTitleBar):
             self.btn_connect_db,
             self.btn_recent,
             self.btn_export,
+            self.btn_quick_export,
             self.btn_print,
             self.btn_add_plugins,
         )
@@ -146,6 +149,7 @@ class CustomTitleBar(WindowTitleBar):
         self._workspace_buttons = (
             self.btn_home,
             self.btn_import,
+            self.btn_quick_export,
             self.btn_print,
         )
         self.set_workspace_mode(False)
@@ -168,6 +172,12 @@ class CustomTitleBar(WindowTitleBar):
         for btn in self._workspace_buttons:
             btn.setVisible(active)
         self.act_export_data.setEnabled(active)  # logs can be exported from Home too
+
+    def show_quick_export(self, rows: str):
+        """Say what the quick export would write: "visible" or "all" rows."""
+        self.btn_quick_export.set_icon(
+            "file-down", f"Quick export: save the {rows} rows of this table as CSV in Downloads"
+        )
 
     def hide_recent(self):
         """Take the Recent button away, once a file or database is open."""
