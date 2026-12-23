@@ -4,6 +4,7 @@ from dataclasses import replace
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QSpinBox, QWidget
 
+from models.brand import APP_NAME, APP_VERSION
 from models.settings import AppSettings
 from views.frameless_dialog import FramelessDialog
 
@@ -91,6 +92,11 @@ class SettingsWindow(FramelessDialog):
             lambda is_on: self._change(log_bar_on_error=is_on)
         )
         self.body.addWidget(self.log_bar_on_error)
+
+        self.body.addSpacing(8)
+        version = QLabel(f"{APP_NAME} {APP_VERSION}")
+        version.setObjectName("MutedText")
+        self.body.addWidget(version)
         self.body.addSpacing(8)
 
     def _add_heading(self, text: str):

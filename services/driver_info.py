@@ -1,5 +1,6 @@
 import importlib
 import importlib.util
+import re
 import sys
 
 from models.db_connection import DbConnection
@@ -39,7 +40,9 @@ class DriverInfo:
 
     @staticmethod
     def install_command(packages: list[str]) -> str:
-        python = f'"{sys.executable}"' if " " in sys.executable else sys.executable
+        # The installed app runs on pythonw.exe, which would show nothing of what pip says
+        python = re.sub(r"pythonw\.exe$", "python.exe", sys.executable, flags=re.IGNORECASE)
+        python = f'"{python}"' if " " in python else python
         return f"{python} -m pip install {' '.join(packages)}"
 
     @classmethod

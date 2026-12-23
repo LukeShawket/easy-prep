@@ -1,0 +1,51 @@
+# Builds and tries the Windows installer. A tag such as v0.1.0 also publishes it as a release.
+name: Windows installer
+on:
+  push:
+    branches: [main, agent]
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag is the version of the app
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart("v")
+          if (-not (Select-String -Path models/brand.py -SimpleMatch "APP_VERSION = `"$version`"")) { throw "APP_VERSION is not $version" }
+      - name: Build
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+          ./packaging/build.ps1
+      - name: Install, start, test, uninstall
+        shell: pwsh
+        run: ./packaging/test_install.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Retlik-Setup
+          path: dist/*
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Retlik-Setup
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="## $version " 'index($0, v) == 1 {on=1; next} /^## /{on=0} on' CHANGELOG.md > notes.md
+          test -s notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "Retlik $version" --notes-file notes.md

@@ -231,6 +231,18 @@ database and choose **New Schema...**, then pick it when you save a result.
 
 ## Get started
 
+### Windows installer
+
+Download `Retlik-Setup-<version>.exe` from the [latest release](https://github.com/LukeShawket/retlik/releases/latest) and run it.
+It brings its own Python, needs no administrator rights, and installs for your Windows account only.
+
+The installer isn't code-signed yet, so Windows SmartScreen may warn about an unknown publisher. To check your download,
+compare its SHA-256 with the `.sha256` file of the release: `Get-FileHash .\Retlik-Setup-<version>.exe`.
+
+Uninstalling keeps the plugins you added, in `%LOCALAPPDATA%\Programs\Retlik\apps`, and your settings, in `.easyprep` in your user folder.
+
+### From source
+
 You need [Python 3.12 or newer](https://www.python.org/downloads/) and [Git](https://git-scm.com/downloads).
 
 **Windows**
@@ -273,10 +285,11 @@ No. Filtering, editing, cleaning, pivoting and exporting work without it, and so
 Python is only for making your own.
 
 **Do my teammates need Python installed?**
-For now, yes. There's no installer yet, so everyone sets the app up as shown above. After that, they only click.
+Not on Windows: the [installer](#windows-installer) brings everything. On macOS and Linux, for now, yes.
 
 **Can a plugin use other Python packages?**
-Yes. Install them in the same `venv` as the app. Everyone who uses the plugin needs them too.
+Yes. Install them in the same `venv` as the app, or for the installed app with
+`& "$env:LOCALAPPDATA\Programs\Retlik\python\python.exe" -m pip install <package>`. Everyone who uses the plugin needs them too.
 
 **Does a plugin change my table?**
 What it returns opens as a new result next to your table, and you decide whether to save it. The exception is
@@ -310,4 +323,7 @@ To measure memory use: `python tools/profile_memory.py` (needs `pip install psut
 
 ## License
 
-[Apache 2.0](LICENSE). Free to use, at work too. Icons by [Lucide](https://lucide.dev) (ISC license).
+The source code of Retlik is under [Apache 2.0](LICENSE). Free to use, at work too. Icons by [Lucide](https://lucide.dev) (ISC license).
+
+The Windows installer also contains Python, PyQt6 (GPL v3) and other packages, each under its own license.
+Because of PyQt6, the installed bundle as a whole is distributed under the GPL v3. See [THIRD_PARTY.md](packaging/THIRD_PARTY.md).
