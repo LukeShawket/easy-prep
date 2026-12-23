@@ -19,7 +19,10 @@ from views.table_model import GridTableModel
 
 
 class DataTableView(QWidget):
-    """Table with a SQL filter bar above it and page buttons below it."""
+    """Table with a SQL filter bar above it and page buttons below it.
+
+    One that is `for_results` shows what a query or tool returned, which can't be edited.
+    """
 
     filter_requested = pyqtSignal(str)  # SQL condition, "" to show every row
     sort_requested = pyqtSignal(int)  # column
@@ -86,6 +89,8 @@ class DataTableView(QWidget):
         self.table = QTableView()
         self.table.setModel(self.model)
         self.table.setAlternatingRowColors(True)
+        if self._for_results:
+            self.table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectItems)
         self.table.setSelectionMode(QTableView.SelectionMode.ExtendedSelection)
         self.table.verticalHeader().setDefaultSectionSize(28)
@@ -94,7 +99,11 @@ class DataTableView(QWidget):
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setDefaultSectionSize(140)
         header.setSectionsClickable(True)
-        header.setToolTip("Click to sort, double-click to rename, right-click for more")
+        header.setToolTip(
+            "Click to sort, right-click for more"
+            if self._for_results
+            else "Click to sort, double-click to rename, right-click for more"
+        )
         header.sectionClicked.connect(self.sort_requested)
         header.sectionDoubleClicked.connect(self._on_header_double_clicked)
 

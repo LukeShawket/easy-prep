@@ -1,19 +1,13 @@
-import pandas as pd
 from duckdb import DuckDBPyConnection
 
 from models.catalog import quote_name
 
-TRUE_WORDS = {"true", "t", "yes", "y", "1"}
-FALSE_WORDS = {"false", "f", "no", "n", "0"}
-
 
 class CellEditor:
-    """Changes single cells. Values are text as typed, and None is an empty cell."""
-
-    # --- Tables ---
+    """Changes single cells of a table. Values are text as typed, and None is an empty cell."""
 
     @staticmethod
-    def read_table_cell(
+    def read_cell(
         db: DuckDBPyConnection, table_ref: str, row_id: int, column: str
     ) -> str | None:
         rows = db.execute(
@@ -25,7 +19,7 @@ class CellEditor:
         return rows[0][0]
 
     @staticmethod
-    def write_table_cell(
+    def write_cell(
         db: DuckDBPyConnection,
         table_ref: str,
         row_id: int,
@@ -48,38 +42,3 @@ class CellEditor:
             f"SELECT COUNT(*) FILTER (rowid = ?), MAX(rowid) FROM {table_ref}", [row_id]
         ).fetchall()[0]
         return row_id if still_there else last_id
-
-    # --- Results held in memory ---
-
-    @staticmethod
-    def parse(frame: pd.DataFrame, column: int, text: str | None):
-        """Turn typed text into a value for a column. Raises ValueError if it can't be."""
-        if text is None:
-            return None
-        dtype = frame.dtypes.iloc[column]
-        if pd.api.types.is_bool_dtype(dtype):
-            word = text.strip().lower()
-            if word not in TRUE_WORDS | FALSE_WORDS:
-                raise ValueError(f'"{text}" is neither true nor false')
-            return word in TRUE_WORDS
-        if pd.api.types.is_integer_dtype(dtype):
-            return int(text)
-        if pd.api.types.is_float_dtype(dtype):
-            return float(text)
-        if pd.api.types.is_datetime64_any_dtype(dtype):
-            return pd.Timestamp(text)
-        return text
-
-    @staticmethod
-    def write_frame_cell(frame: pd.DataFrame, row: int, column: int, value, dtype=None):
-        """Set a value in place. The column takes any type if its own can't hold it.
-
-        With a dtype, the column goes back to that type, for undoing such a change.
-        """
-        try:
-            frame.iat[row, column] = value
-        except (TypeError, ValueError):
-            frame.isetitem(column, frame.iloc[:, column].astype(object))
-            frame.iat[row, column] = value
-        if dtype is not None and frame.dtypes.iloc[column] != dtype:
-            frame.isetitem(column, frame.iloc[:, column].astype(dtype))

@@ -50,7 +50,7 @@ class GridReader:
             total_rows=total,
             page=page,
             page_count=page_count,
-            can_edit=has_ids and not content.read_only,
+            can_edit=has_ids and content.is_editable,
         )
 
     @classmethod
@@ -147,7 +147,7 @@ class GridReader:
             total_rows=len(positions),
             page=page,
             page_count=page_count,
-            can_edit=not content.read_only,
+            can_edit=False,
         )
 
     @classmethod

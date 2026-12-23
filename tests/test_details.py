@@ -12,7 +12,7 @@ import pandas as pd
 from PyQt6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl
 from PyQt6.QtGui import QHelpEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QToolTip
+from PyQt6.QtWidgets import QApplication, QLineEdit, QTableView, QToolTip
 
 from models.workspace import WorkSpace
 from tests.clicks import LEFT, ClickTestCase
@@ -21,32 +21,42 @@ from views.charts import BarList
 from views.row_button import RowButton
 
 
-class ResultEditingTest(ClickTestCase):
-    def edit(self, column: int, text: str):
-        self.controller.sql_result.edit_cell(0, column, text)
-        return self.shown(self.dash.sql_page.table_view).rows.iloc[0, column]
+class ReadOnlyResultsTest(ClickTestCase):
+    """What a query or tool returned can't be edited, unlike a table of the database."""
 
-    def test_every_type_of_cell(self):
-        self.open_sales()
-        self.run_sql("SELECT 1 AS i, 1.5::DOUBLE AS f, true AS b, DATE '2026-01-01' AS d, 'x' AS t")
-        self.assertEqual(self.edit(0, "7"), 7)
-        self.assertEqual(self.edit(1, "2.5"), 2.5)
-        self.assertEqual(self.edit(2, "No"), False)
-        self.assertEqual(self.edit(2, "T"), True)
-        self.assertEqual(self.edit(3, "2026-02-03"), pd.Timestamp(2026, 2, 3))
-        self.assertEqual(self.edit(4, "y"), "y")
-        self.click(self.dash.btn_data)
-        self.click(self.dash.btn_sql)
-        self.controller.sql_result.undo()
-        self.assertEqual(self.shown(self.dash.sql_page.table_view).rows.iloc[0, 4], "x")
+    def check_read_only(self, view, grid):
+        before = self.shown(view).rows.copy()
+        cell = view.model.index(0, 0)
+        self.assertEqual(view.table.editTriggers(), QTableView.EditTrigger.NoEditTriggers)
+        self.assertFalse(view.model.flags(cell) & Qt.ItemFlag.ItemIsEditable)
+        self.assertFalse(view.model.setData(cell, "changed"))
+        spot = view.table.visualRect(cell).center()
+        QTest.mouseClick(view.table.viewport(), LEFT, pos=spot)
+        QTest.mouseDClick(view.table.viewport(), LEFT, pos=spot)
+        QTest.keyClicks(view.table, "changed")
+        self.assertEqual(view.table.viewport().findChildren(QLineEdit), [])
+        grid.edit_cell(0, 0, "changed")
+        grid.rename_column(0, "changed")
+        with self.assertRaisesRegex(ValueError, "not results"):
+            self.controller.work_space.edit_cell(grid.state.content, 0, 0, "changed")
+        pd.testing.assert_frame_equal(self.shown(view).rows, before)
 
-    def test_text_that_does_not_fit_is_refused(self):
+    def test_sql(self):
         self.open_sales()
-        self.run_sql("SELECT 1 AS i, true AS b")
-        self.assertEqual(self.edit(1, "maybe"), True)
-        self.assertIn("neither true nor false", self.message)
-        self.assertEqual(self.edit(0, "abc"), 1)
-        self.assertIn("Could not change the cell", self.message)
+        self.run_sql("SELECT * FROM sales")
+        self.check_read_only(self.dash.sql_page.table_view, self.controller.sql_result)
+
+    def test_tool(self):
+        self.open_sales()
+        self.choose_tool("Data Validation")
+        self.run_tool()
+        self.check_read_only(self.dash.tool_page.table_view, self.controller.tool_result)
+
+    def test_tables_stay_editable(self):
+        self.open_sales()
+        view = self.dash.table_view
+        self.assertNotEqual(view.table.editTriggers(), QTableView.EditTrigger.NoEditTriggers)
+        self.assertTrue(view.model.flags(view.model.index(0, 1)) & Qt.ItemFlag.ItemIsEditable)
 
 
 class FailuresTest(ClickTestCase):

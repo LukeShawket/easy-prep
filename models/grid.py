@@ -19,12 +19,17 @@ class GridContent:
     sheet: str | None = None  # name of a workspace sheet, read from the database
     frame: pd.DataFrame | None = None  # rows held in memory, such as a query result
     table: ResultTable | None = None  # rows on disk, such as a tool's result for a large table
-    read_only: bool = False
+    read_only: bool = False  # results always are: see is_editable
     where: str = ""  # SQL condition typed in the filter bar
     order_by: int | None = None  # index of the sorted column
     descending: bool = False
     page: int = 0
     rerun: Callable[[], None] | None = None  # runs what made this result again
+
+    @property
+    def is_editable(self) -> bool:
+        """Only tables of the database are. What a query or tool returned stays as it is."""
+        return self.sheet is not None and not self.read_only
 
 
 @dataclass(eq=False)

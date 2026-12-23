@@ -121,12 +121,7 @@ class IsolatedToolsTest(ClickTestCase):
         grid.sort_rows(0)
         grid.sort_rows(0)
         self.assertEqual(self.shown(view).rows["id"].iloc[0], 999)
-        grid.edit_cell(999, 1, "changed")
-        self.assertEqual(self.shown(view).rows["name"].iloc[0], "changed")
-        self.click(self.dash.btn_undo)
-        self.assertEqual(self.shown(view).rows["name"].iloc[0], "name 999")
-        grid.rename_column(1, "label")
-        self.assertIn("label", self.shown(view).rows.columns)
+        self.assertFalse(self.shown(view).can_edit)
         self.assertEqual(len(grid.read_all_rows()), 10)
         # The user's own database knows nothing of it
         self.assertEqual(self.table_names(), ["big"])

@@ -66,8 +66,7 @@ class WorkSpace:
         self.data = GridState()
         self.sql_result = GridState()
         self.tool_result = GridState()
-        # (sheet or result, old row id) -> new id
-        self._moved_rows: dict[tuple[str | ResultTable, int], int] = {}
+        self._moved_rows: dict[tuple[str, int], int] = {}  # (sheet, old row id) -> new id
         # First rows of the open sheet, while it isn't loaded. Never kept for any other sheet.
         self._preview: tuple[str, pd.DataFrame] | None = None
 
@@ -591,34 +590,19 @@ class WorkSpace:
         return GridReader.read_all(self._connection(content), content, ref, limit)
 
     def edit_cell(self, content: GridContent, row_id: int, column: int, text: str | None) -> Step:
-        """Change one cell of a table or result. None empties it."""
-        if content.frame is not None:
-            frame = content.frame
-            label = f'the change to "{frame.columns[column]}"'
-            old, dtype = frame.iat[row_id, column], frame.dtypes.iloc[column]
-            new = CellEditor.parse(frame, column, text)
-
-            def write(value, back_to=None):
-                CellEditor.write_frame_cell(frame, row_id, column, value, back_to)
-
-            write(new)
-            return Step(label, undo=lambda: write(old, dtype), redo=lambda: write(new))
-
-        source = content.sheet or content.table  # a result of a tool can be edited too
-        name = self._content_columns(content)[column]
+        """Change one cell of a table. None empties it."""
+        self._check_editable(content)
+        sheet, ref = content.sheet, self._content_ref(content)
+        name = self.entries[sheet]["columns"][column]
 
         def read() -> str | None:
-            current = self._current_row_id(source, row_id)
-            ref = self._content_ref(content)
-            return CellEditor.read_table_cell(self._connection(content), ref, current, name)
+            return CellEditor.read_cell(self.db, ref, self._current_row_id(sheet, row_id), name)
 
         def change(before: str | None, after: str | None):
-            current = self._current_row_id(source, row_id)
-            moved_to = CellEditor.write_table_cell(
-                self._connection(content), self._content_ref(content), current, name, before, after
-            )
+            current = self._current_row_id(sheet, row_id)
+            moved_to = CellEditor.write_cell(self.db, ref, current, name, before, after)
             if moved_to != current:
-                self._moved_rows[(source, current)] = moved_to
+                self._moved_rows[(sheet, current)] = moved_to
 
         old_text = read()
         change(old_text, text)
@@ -629,23 +613,20 @@ class WorkSpace:
             redo=lambda: change(old_text, new_text),
         )
 
-    def _content_columns(self, content: GridContent) -> list[str]:
-        if content.table is not None:
-            return content.table.columns()
-        self.load_sheets([content.sheet])
-        return self.entries[content.sheet]["columns"]
+    @staticmethod
+    def _check_editable(content: GridContent):
+        if not content.is_editable:
+            raise ValueError("only tables of the database can be changed here, not results")
 
-    def _current_row_id(self, source: str | ResultTable, row_id: int) -> int:
-        while (source, row_id) in self._moved_rows:
-            row_id = self._moved_rows[(source, row_id)]
+    def _current_row_id(self, sheet: str, row_id: int) -> int:
+        while (sheet, row_id) in self._moved_rows:
+            row_id = self._moved_rows[(sheet, row_id)]
         return row_id
 
     def forget_data_history(self):
         """Drop the data view's undo steps, after something changed the tables behind them."""
         self.data.history.clear()
-        self._moved_rows = {
-            key: row_id for key, row_id in self._moved_rows.items() if key[0] in self._results
-        }
+        self._moved_rows.clear()
         self._backups.clear()
 
     # --- Changing columns and rows of a table ---
@@ -856,14 +837,9 @@ class WorkSpace:
         self.db_path = None
 
     def rename_column(self, content: GridContent, column: int, new_name: str):
-        if content.frame is not None:
-            names = list(content.frame.columns)
-            names[column] = new_name
-            content.frame.columns = names
-            return
-        ref = self._content_ref(content)
-        columns = self._content_columns(content)
-        self._connection(content).execute(
+        self._check_editable(content)
+        ref, columns = self._content_ref(content), self.entries[content.sheet]["columns"]
+        self.db.execute(
             f"ALTER TABLE {ref} "
             f"RENAME COLUMN {quote_name(columns[column])} TO {quote_name(new_name)}"
         )

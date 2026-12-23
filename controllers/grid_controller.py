@@ -161,7 +161,7 @@ class GridController:
 
     def edit_cell(self, row_id: int, column: int, text: str):
         content = self.state.content
-        if content is None or not self.load_all(content):
+        if content is None or not content.is_editable or not self.load_all(content):
             return
         try:
             step = self.work_space.edit_cell(content, row_id, column, text or None)
@@ -175,7 +175,7 @@ class GridController:
 
     def rename_column(self, column: int, new_name: str):
         content = self.state.content
-        if content is None or not self.load_all(content):
+        if content is None or not content.is_editable or not self.load_all(content):
             return
         old_name = self.view.model.column_names()[column]
 
