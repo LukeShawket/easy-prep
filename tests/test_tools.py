@@ -7,6 +7,7 @@ import pandas as pd
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 
+from apps.split_by_delimiter import SplitByDelimiter
 from tests.clicks import ClickTestCase
 
 
@@ -95,9 +96,41 @@ class BuiltInToolsTest(ClickTestCase):
         self.assertEqual(list(rows.columns), ["city", "1", "2"])
         self.assertEqual(rows.iloc[0].tolist(), ["A", 10, 5])
 
-    def test_split_by_delimiter(self):
+    def test_split_values_at_every_delimiter(self):
+        for mark, label in SplitByDelimiter.input_schema[1]["options"]:
+            with self.subTest(label):
+                self.open_rows(f'id,tags,note\n1,"x{mark}y {mark} z",a\n2,"p{mark}q",b\n3,,c\n')
+                self.choose_tool("Split by Delimiter")
+                self.choose(self.field("delimiter").input, label)
+                rows = self.run_tool()
+                self.assertEqual(list(rows.columns), ["id", "tags_1", "tags_2", "tags_3", "note"])
+                self.assertEqual(rows.iloc[0].tolist(), [1, "x", "y", "z", "a"])
+                self.assertEqual(rows.iloc[1, 1:3].tolist(), ["p", "q"])
+                self.assertTrue(rows.iloc[1, 3:4].isna().all() and rows.iloc[2, 1:4].isna().all())
+
+    def test_split_only_the_chosen_column_and_keep_it(self):
+        self.open_rows("a,b,a_1\nx|y,p|q,old\n")
+        self.choose_tool("Split by Delimiter")
+        self.choose(self.field("delimiter").input, "Pipe  |")
+        self.tick("columns", "a")
+        self.click(self.field("keep").input)
+        rows = self.run_tool()
+        self.assertEqual(list(rows.columns), ["a", "a_1_new", "a_2", "b", "a_1"])
+        self.assertEqual(rows.iloc[0].tolist(), ["x|y", "x", "y", "p|q", "old"])
+
+    def test_split_without_the_delimiter_says_so(self):
+        self.open_rows("a,b\nx,1\n")
+        self.choose_tool("Split by Delimiter")
+        self.choose(self.field("delimiter").input, "Pipe  |")
+        self.click(self.dash.btn_run)
+        self.settle()
+        self.assertIn('there is no "|" in any text column', self.message)
+
+    def test_put_a_delimiter_between_columns(self):
         self.open_rows("a,b\n1,2\n")
         self.choose_tool("Split by Delimiter")
+        self.click(self.field("mode").buttons.button(1))
+        self.assertFalse(self.field("keep").isVisible())
         self.choose(self.field("delimiter").input, "Semicolon  ;")
         self.assertEqual(self.run_tool().values.tolist(), [[1, ";", 2]])
 
