@@ -1,10 +1,9 @@
 import re
-from collections.abc import Callable
 from pathlib import Path
 import duckdb
 import pandas as pd
 from models.catalog import MAIN_SCHEMA, ListedTable, Relation, quote_name
-from models.db_connection import ImportRequest
+from models.db_connection import ImportRequest, RemoteTable
 from models.export_request import ExportRequest
 from models.grid import GridContent, GridPage, GridState
 from models.history import Step
@@ -12,12 +11,14 @@ from models.sql_script import SqlScript
 from services.catalog_reader import CatalogReader
 from services.cell_editor import CellEditor
 from services.database_files import DatabaseFiles
-from services.db_connector import DbConnector
 from services.excel_reader import ExcelBook
 from services.export import Exporter
 from services.grid_reader import GridReader
+from services.live_server import Check, LiveServer, no_check
 from services.parser import Parser
+from services.server_errors import ConnectionFailed
 from services.result_table import ResultTable
+from services.sql_errors import short_error
 from services.table_changer import TableBackups, TableChanger
 from services.table_importer import TableImporter
 
@@ -277,7 +278,7 @@ class WorkSpace:
         }
 
     def import_live(
-        self, connector: DbConnector, request: ImportRequest, check: Callable[[], None]
+        self, server: LiveServer, request: ImportRequest, check: Check
     ) -> tuple[list[str], list[str]]:
         """Copy tables of a database outside the app into this one.
 
@@ -285,27 +286,76 @@ class WorkSpace:
         sheets, and a message for every table that could not be copied.
         """
         added, problems = [], []
-        with connector.attached_to(self.db, request.connection) as source:
+        with server.attached_to(self.db, check=check):
             for source_schema, table in request.tables:
                 check()
                 schema = request.target_schema or source_schema
                 try:
                     if schema != MAIN_SCHEMA:
                         self.create_schema(schema)
-                    name = self._free_name(table, schema)
-                    relation = Relation(self.db_name, schema, name)
-                    self.db.execute(
-                        f"CREATE TABLE {relation.sql_ref} AS "
-                        f"SELECT * FROM {quote_name(source, source_schema, table)}"
-                    )
-                except duckdb.Error as e:
+                    relation = Relation(self.db_name, schema, self._free_name(table, schema))
+                    server.copy_to(self.db, server.find(source_schema, table), relation, check)
+                except (duckdb.Error, ConnectionFailed) as e:
                     check()
-                    problems.append(f"{source_schema}.{table}: {connector.explain(e)}")
+                    problems.append(f"{source_schema}.{table}: {short_error(e)}")
                 else:
                     added.append(self.add_relation(relation))
         if added and not self.current_sheet_name:
             self.select_sheet(added[0])
         return added, problems
+
+    # --- Tables that stay on a server ---
+
+    def add_live(self, server: LiveServer, table: RemoteTable) -> str:
+        """Make a live table available as a sheet. Returns the name of that."""
+        relation = server.relation(table)
+        name = ".".join(relation)
+        self.entries.setdefault(
+            name,
+            {
+                "path": None,
+                "ext": None,
+                "sheet_name": name,
+                "table_name": table.name,
+                "relation": relation,
+                "rows": None,
+                "columns": [],
+            },
+        )
+        self.entries[name].update(server=server, table=table)
+        return name
+
+    def server_of(self, name: str | None) -> LiveServer | None:
+        """The server that a sheet is on, None if it is in this database."""
+        return self.entries.get(name, {}).get("server")
+
+    def drop_lost_live(self, servers: list[LiveServer]):
+        """Forget the sheets of servers that were closed, and of tables that aren't live now."""
+        for name in list(self.entries):
+            server = self.server_of(name)
+            if server is None:
+                continue
+            if server in servers and self.entries[name]["table"] in server.live:
+                continue
+            if name == self.current_sheet_name:
+                self.close_sheet()
+            else:
+                del self.entries[name]
+        self.sheet_count = len(self.entries)
+
+    def save_to_server(
+        self, server: LiveServer, schema: str, name: str, source: pd.DataFrame | Relation, check: Check
+    ):
+        """Make a new table on a server, from rows in memory or a table of this database."""
+        if isinstance(source, Relation):
+            self._load_relation(source)
+            server.save(self.db, source.sql_ref, schema, name, check)
+            return
+        self.db.register("_tmp_save", source)
+        try:
+            server.save(self.db, "_tmp_save", schema, name, check)
+        finally:
+            self.db.unregister("_tmp_save")
 
     # --- Excel sheets that are read when they are needed ---
 
@@ -478,11 +528,20 @@ class WorkSpace:
     def export_table(self, relation: Relation, request: ExportRequest) -> list[Path]:
         """Write every row of a table or view to a file, and return the file."""
         self._load_relation(relation)
-        return Exporter.export_relation(self.db, relation.name, relation.sql_ref, request)
+        db = self._db_of(relation)
+        return Exporter.export_relation(db, relation.name, relation.sql_ref, request)
 
     def read_table(self, relation: Relation) -> pd.DataFrame:
         self._load_relation(relation)
         return self.db.execute(f"SELECT * FROM {relation.sql_ref}").df()
+
+    def _db_of(self, relation: Relation) -> duckdb.DuckDBPyConnection:
+        """The connection that can read a table: this database, or that of its server."""
+        for name in self.entries:
+            server = self.server_of(name)
+            if server is not None and server.alias == relation.database:
+                return server.db
+        return self.db
 
     def _load_relation(self, relation: Relation):
         if relation[:2] == (self.db_name, "main"):
@@ -493,7 +552,7 @@ class WorkSpace:
         sql = f"SELECT * FROM {self.table_ref(name)}"
         if limit is not None:
             sql += f" LIMIT {int(limit)}"
-        return self.db.execute(sql).df()
+        return self._db_of(self.relation(name)).execute(sql).df()
 
     def write_parquet(self, name: str, path: Path) -> int:
         """Write every row of a table to a file, without reading them into memory.
@@ -502,18 +561,25 @@ class WorkSpace:
         """
         self.load_sheets([name])
         target = str(path).replace("'", "''")
-        return self._scalar(
-            f"COPY (SELECT * FROM {self.table_ref(name)}) TO '{target}' (FORMAT PARQUET)"
-        )
+        copy = f"COPY (SELECT * FROM {self.table_ref(name)}) TO '{target}' (FORMAT PARQUET)"
+        return self._db_of(self.relation(name)).execute(copy).fetchall()[0][0]
 
     def count_rows(self, name: str) -> int:
         """How many rows a table has, once all of it is in the database."""
         self.load_sheets([name])
-        return self._scalar(f"SELECT COUNT(*) FROM {self.table_ref(name)}")
+        db = self._db_of(self.relation(name))
+        return db.execute(f"SELECT COUNT(*) FROM {self.table_ref(name)}").fetchall()[0][0]
 
-    def select_sheet(self, name: str):
-        """Make a table or view the open one."""
-        if self.is_pending(name):
+    def select_sheet(self, name: str, check: Check = no_check):
+        """Make a table or view the open one. `check` can raise to stop reading a server."""
+        server = self.server_of(name)
+        if server is not None:
+            table = self.entries[name]["table"]
+            server.prepare(table, check)
+            columns = [column for column, _ in server.live[table]]
+            self.entries[name].update(cols=len(columns), columns=columns)
+            self._preview = None
+        elif self.is_pending(name):
             self._read_preview(name)
             columns = self.entries[name]["columns"]
         else:
@@ -549,9 +615,9 @@ class WorkSpace:
         self.data.content = None
         self._preview = None
 
-    @staticmethod
-    def sheet_content(name: str) -> GridContent:
-        return GridContent(name, sheet=name)
+    def sheet_content(self, name: str) -> GridContent:
+        # Rows of a server have no fixed number to change them by, so that takes SQL
+        return GridContent(name, sheet=name, read_only=self.server_of(name) is not None)
 
     # --- Rows of a table view ---
 
@@ -564,7 +630,10 @@ class WorkSpace:
 
     def _connection(self, content: GridContent) -> duckdb.DuckDBPyConnection:
         """The database that the rows of a content are in."""
-        return self.db if content.table is None else content.table.db
+        if content.table is not None:
+            return content.table.db
+        server = self.server_of(content.sheet)
+        return self.db if server is None else server.db
 
     def _content_ref(self, content: GridContent) -> str | None:
         if content.table is not None:
@@ -738,6 +807,11 @@ class WorkSpace:
             where = "" if schema == MAIN_SCHEMA else f' in "{schema}"'
             return f'"{table_name}" already exists{where}. Pick another name.'
         return ""
+
+    @staticmethod
+    def safe_table_name(name: str) -> str:
+        """What a table is called that gets this name."""
+        return _safe_table_name(name)
 
     def unused_table_name(self, name: str, schema: str = MAIN_SCHEMA) -> str:
         """A free table name made from any text."""

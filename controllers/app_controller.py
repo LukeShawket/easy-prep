@@ -1,11 +1,14 @@
 import re
 from collections.abc import Callable
+from contextlib import ExitStack
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from time import perf_counter
 from typing import Any
 
 import duckdb
+import pandas as pd
 from PyQt6.QtCore import QEventLoop, Qt
 from PyQt6.QtWidgets import QFileDialog
 
@@ -15,15 +18,16 @@ from controllers.log_controller import LogController
 from controllers.result_controller import ResultController
 from controllers.schema_controller import SchemaController
 from controllers.usage_controller import UsageController
-from models.catalog import MAIN_SCHEMA, DatabaseNode, Relation
-from models.completion import SchemaSnapshot
-from models.db_connection import ImportRequest
+from models.catalog import MAIN_SCHEMA, CatalogNode, DatabaseNode, Relation, ServerNode
+from models.completion import ColumnInfo, SchemaSnapshot, TableInfo
+from models.db_connection import DbConnection, ImportRequest, RemoteTable
 from models.export_request import ExportRequest
 from models.grid import GridContent
 from models.import_item import ImportItem
 from models.log import LogModel
 from models.plugin_changes import PluginChanges, PluginRow
 from models.run_log import CANCELLED, FAILED, SUCCESS, RunEntry
+from models.save_target import SaveTarget
 from models.settings import AppSettings
 from models.sql_script import SqlScript
 from models.usage import EXPORT, IMPORT, SQL, TOOL, UsageLog
@@ -33,9 +37,11 @@ from services.catalog_reader import CatalogReader
 from services.database_files import DatabaseFiles
 from services.db_connector import DbConnector
 from services.export import Exporter, ExportTable
+from services.live_server import LiveServer
 from services.parser import Parser
 from services.print_html import PrintHtml
 from services.schema_reader import SchemaReader
+from services.server_errors import ConnectionFailed
 from services.sql_completer import SQLCompleter
 from services.sql_errors import short_error
 from services.sql_executor import SQLExecutor, SQLOutcome
@@ -52,6 +58,7 @@ from views.export_dialog import ExportDialog, TableExportDialog
 from views.import_dialog import ImportDialog
 from views.message_dialog import MessageDialog
 from views.name_dialog import NameDialog
+from views.password_dialog import PasswordDialog
 from views.plugins_window import PluginsWindow
 from views.print_dialog import PrintDialog
 from views.settings_window import SettingsWindow
@@ -128,7 +135,7 @@ class AppController:
         tb.btn_print.clicked.connect(self.open_print_dialog)
         tb.btn_add_plugins.clicked.connect(self.open_plugins_window)
         tb.btn_settings.clicked.connect(self.open_settings)
-        tb.btn_connect_db.clicked.connect(self.open_connections)
+        tb.btn_connect_db.clicked.connect(lambda: self.open_connections())
 
         # Queued, so the program the files come from doesn't wait for our dialogs
         self.win.paths_dropped.connect(self.open_dropped, Qt.ConnectionType.QueuedConnection)
@@ -137,6 +144,7 @@ class AppController:
         home.open_file_requested.connect(self.open_file_dialog)
         home.open_folder_requested.connect(self.open_folder_dialog)
         home.recent_selected.connect(self.open_recent_path)
+        home.server_selected.connect(self.connect_server)
 
         # Dashboard
         dash.action_selected.connect(self.on_action_selected)
@@ -145,7 +153,9 @@ class AppController:
         dash.db_panel.query_requested.connect(self.query_relation)
         dash.db_panel.refresh_requested.connect(self.refresh_catalog)
         dash.db_panel.info_requested.connect(self.schema.show_database_info)
-        dash.db_panel.schema_requested.connect(self.schema.show_table)
+        dash.db_panel.schema_requested.connect(
+            lambda relation: self.schema.show_table(relation, self._find_live(relation)[0])
+        )
         dash.db_panel.new_schema_requested.connect(self.create_schema)
         dash.db_panel.rename_requested.connect(self.rename_database)
         dash.db_panel.select_requested.connect(self.select_database)
@@ -154,6 +164,12 @@ class AppController:
         dash.db_panel.drop_requested.connect(self.drop_database)
         dash.db_panel.export_requested.connect(self.export_table)
         dash.db_panel.drop_table_requested.connect(self.drop_table)
+        dash.db_panel.copy_to_server_requested.connect(self.copy_to_server)
+        dash.db_panel.connect_requested.connect(self.connect_server)
+        dash.db_panel.server_tables_requested.connect(self.show_server_tables)
+        dash.db_panel.disconnect_requested.connect(self.disconnect_server)
+        dash.db_panel.live_removed.connect(self.remove_live)
+        dash.db_panel.copy_live_requested.connect(self.copy_live)
         dash.tab_opened.connect(self.fill_open_view)
         dash.btn_run.clicked.connect(self.run_current_view)
         dash.btn_clear.clicked.connect(self.clear_current_view)
@@ -180,7 +196,8 @@ class AppController:
 
     def _show_recent(self):
         self.win.home_page.show_recent(
-            [(path, when_text(self.memory.last_opened(path))) for path in self.memory.recent_files]
+            [(path, when_text(self.memory.last_opened(path))) for path in self.memory.recent_files],
+            [(c.id, c.name, c.address, c.engine.label) for c in self.connector.connections],
         )
 
     def go_home(self):
@@ -437,19 +454,22 @@ class AppController:
         if not done.wait(self.QUICK_SECONDS):  # else the window would only flicker
             self.win.set_locked(True)
 
-    def run_and_wait(self, task: Callable[[], Any], text: str) -> Any:
+    def run_and_wait(
+        self, task: Callable[[], Any], text: str, cancellation: Cancellation | None = None
+    ) -> Any:
         """Run a task that may be slow, and return its result or raise its exception.
 
         It runs in the background with the window locked, like _run_alone(), but the
         caller goes on only after it. Meant for a step in the middle of something.
+        With a cancellation the user can stop it, which raises a TaskCancelled.
         """
         if self._is_busy:
             raise ValueError("another task is still running")
         loop, results, errors = QEventLoop(), [], []
         self._is_busy = True
-        self.log.start_task(text)
+        self.log.start_task(text, cancellation.request if cancellation else None)
         done = self.worker.run(
-            task,
+            (lambda: cancellation.run(task)) if cancellation else task,
             lambda result: (results.append(result), loop.quit()),
             lambda error: (errors.append(error), loop.quit()),
         )
@@ -474,6 +494,7 @@ class AppController:
             work_spaces.append(self._opening)
         for work_space in work_spaces:
             work_space.stop()
+        self.connector.interrupt()
         self.worker.wait(self.CLOSE_WAIT_MS)
         for work_space in work_spaces:
             work_space.cleanup()
@@ -728,7 +749,7 @@ class AppController:
             theme_manager.set_editor_font_size(settings.editor_font_size)
         if settings.page_rows != old.page_rows:
             self.databases.page_rows = settings.page_rows
-            for grid in (self.data, self.sql_result, self.tool_result):
+            for grid in (self.data, self.schema, self.sql_result, self.tool_result):
                 grid.fit_page_size()
 
     # --- Import into Active DB ---
@@ -783,64 +804,215 @@ class AppController:
 
     # --- Import from a database outside the app ---
 
-    def open_connections(self):
-        """Manage connections, and import the tables that the user picks from one."""
+    def open_connections(self, connection: DbConnection | None = None):
+        """Manage connections, and use the tables that the user picks from one."""
         if self._is_busy:
             return
-        # As with dropped files: a workspace gets them added, and Home opens a new one
+        connected = set(self.connector.servers)
         work_space = self.work_space
-        is_new = work_space.db is None or (
-            self.win.stack.currentWidget() is not self.win.dashboard_page
-        )
-        schemas = [MAIN_SCHEMA] if is_new else work_space.schemas()
-        window = ConnectionsWindow(self.connector, self.worker, schemas, self.win)
-        if window.exec() and window.request is not None:
-            self._import_live(window.request, WorkSpace() if is_new else work_space, is_new)
+        schemas = [MAIN_SCHEMA] if work_space.db is None else work_space.schemas()
+        window = ConnectionsWindow(self.connector, self.worker, schemas, self.win, connection)
+        is_accepted = bool(window.exec())
+        if is_accepted or set(self.connector.servers) - connected:
+            self._show_server_workspace()
+        else:
+            self._show_recent()
+        self._forget_lost_tables()
+        if is_accepted and window.request is not None:
+            self._import_live(window.request)
 
-    def _import_live(self, request: ImportRequest, work_space: WorkSpace, is_new: bool):
-        """Copy tables of a connected database into a workspace."""
-        cancellation = Cancellation(work_space.interrupt)
-        name = self.databases.unused_name(WorkSpace.DEFAULT_DB_NAME)
+    def connect_server(self, connection_id: str):
+        """Connect to a saved server with what is known of it, and show its tables."""
+        connection = self.connector.find(connection_id)
+        if connection is None or self._is_busy:
+            return
+        if self.connector.server(connection) is not None:
+            self._show_server_workspace()
+            return
+        password = None
+        if self.connector.needs_password(connection):
+            dialog = PasswordDialog(connection.name, connection.address, self.win)
+            if not dialog.exec():
+                return
+            password = dialog.password.text()
+            if dialog.remember.isChecked():
+                connection = replace(connection, remember=True)
+                try:
+                    self.connector.save(connection)
+                except ConnectionFailed as e:
+                    self.log.error(f"Could not save the connection: {e}", e)
+
+        def on_connected(server: LiveServer):
+            self._show_server_workspace()
+            self.log.info(f"Connected to {server.name}, {len(server.tables):,} tables")
+            self.open_connections(connection)
+
+        self._run_alone(
+            lambda: self.connector.connect(connection, password),
+            on_connected,
+            lambda error: MessageDialog.show_message(
+                self.win, f"Could Not Connect to {connection.name}", short_error(error)
+            ),
+            f"Connecting to {connection.name}...",
+            failure_text=f"Could not connect to {connection.name}: ",
+        )
+
+    def _show_server_workspace(self):
+        """Show the servers in the workspace, next to a database that imports can go to."""
+        if self.work_space.db is None:
+            self.open_temp_database()
+        elif self.win.stack.currentWidget() is not self.win.dashboard_page:
+            self.go_to_workspace()
+        self.refresh_catalog()
+
+    def show_server_tables(self, connection_id: str):
+        connection = self.connector.find(connection_id)
+        if connection is not None:
+            self.open_connections(connection)
+
+    def disconnect_server(self, connection_id: str):
+        connection = self.connector.find(connection_id)
+        if connection is None or self._is_busy:
+            return
+        self.connector.disconnect(connection)
+        self._forget_lost_tables()
+        self.log.info(f"Disconnected from {connection.name}")
+
+    def _forget_lost_tables(self):
+        """Close what is no longer live, in every open database."""
+        name = self.work_space.current_sheet_name
+        for _, work_space in self.databases.items():
+            work_space.drop_lost_live(self.connector.servers)
+        if name and not self.work_space.current_sheet_name:
+            self.data.show(None, bring_up=False)
+            self._fit_tool_to_table()
+        self.refresh_catalog()
+
+    def remove_live(self, relation: Relation):
+        """Take a table of a server off the list. It stays on the server."""
+        server, table = self._find_live(relation)
+        if server is not None:
+            server.remove_live(table)
+            self._forget_lost_tables()
+            self.log.info(f"Removed {relation.name} from the list. It is still on {server.name}.")
+
+    def copy_live(self, relation: Relation):
+        """Copy a live table into the active database."""
+        server, table = self._find_live(relation)
+        if server is not None:
+            self._import_live(ImportRequest(server.connection, (table[:2],), MAIN_SCHEMA))
+
+    def _find_live(self, relation: Relation) -> tuple[LiveServer | None, RemoteTable | None]:
+        for server in self.connector.servers:
+            if table := server.table_of(relation):
+                return server, table
+        return None, None
+
+    def _import_live(self, request: ImportRequest):
+        """Copy tables of a server into the active database, or list them as live tables."""
+        work_space, server = self.work_space, self.connector.server(request.connection)
+        if self._is_busy or work_space.db is None or server is None:
+            return
+        cancellation = Cancellation(lambda: (work_space.interrupt(), server.interrupt()))
         count = len(request.tables)
-        if is_new:
-            self._opening = work_space
 
         def check():
             cancellation.check()
             if work_space.is_stopped:
                 raise InterruptedError("the app is closing")
 
-        def work():
-            if is_new:
-                work_space.create_temporary(name)
-            return work_space.import_live(self.connector, request, check)
-
-        def on_loaded(result):
+        def on_copied(result):
             added, problems = result
             self.usage.add_run(IMPORT, count=len(added))
             self.usage.add_failure(IMPORT, count=len(problems))
-            if not is_new:
-                self._show_import()
-            elif added:
-                self._add_workspace(work_space)
-            else:
-                work_space.cleanup()
-            self.log.info(f"Imported {len(added)} table(s) from {request.connection.name}")
+            self._show_import()
+            self.log.info(f"Imported {len(added)} table(s) from {server.name}")
             self._report_import(work_space, problems)
+
+        def on_listed(tables: list[RemoteTable]):
+            self.refresh_catalog()
+            self.log.info(f"{len(tables)} live table(s) of {server.name}")
+            self.open_relation(server.relation(tables[0]))
 
         def on_failed(error: Exception):
             self.usage.add_failure(IMPORT, error, count)
-            if is_new:
-                work_space.cleanup()
-            else:
-                self._show_import()  # some may have been copied before it stopped
+            self._show_import()  # some may have been copied before it stopped
+
+        what = f"{count} table(s) from {server.name}..."
+        self._run_alone(
+            (lambda: server.add_live(list(request.tables)))
+            if request.is_live
+            else (lambda: work_space.import_live(server, request, check)),
+            on_listed if request.is_live else on_copied,
+            on_failed,
+            f"{'Opening' if request.is_live else 'Importing'} {what}",
+            failure_text="Could not import: ",
+            cancellation=cancellation,
+        )
+
+    # --- Saving to a server ---
+
+    def _save_targets(self, only_servers: bool = False) -> list[SaveTarget]:
+        """Where a new table can go. Servers are offered if the account may add tables there."""
+        targets = [] if only_servers else [SaveTarget(s) for s in self.work_space.schemas()]
+        return targets + [
+            SaveTarget(schema, server) for server in self.connector.servers for schema in server.schemas
+        ]
+
+    def _target_error(self, name: str, target: SaveTarget) -> str:
+        """Why a new table can't have this name there, or "" if it can."""
+        if target.server is None:
+            return self.work_space.saved_name_error(name, target.schema)
+        safe = WorkSpace.safe_table_name(name)
+        if any(
+            (table.schema, table.name.lower()) == (target.schema, safe)
+            for table in target.server.tables
+        ):
+            return f'"{safe}" already exists on {target.server.name}. Pick another name.'
+        return ""
+
+    def copy_to_server(self, relation: Relation):
+        """Copy a table of the active database to a server."""
+        targets = self._save_targets(only_servers=True)
+        if not targets:
+            MessageDialog.show_message(
+                self.win,
+                "No Place for It",
+                "Your accounts on the connected servers aren't allowed to add tables.",
+            )
+            return
+        dialog = AddSheetDialog(
+            self._target_error, relation.name, targets, "Copy to Server", parent=self.win
+        )
+        if dialog.exec():
+            self._save_to_server(dialog.target, dialog.name, relation)
+
+    def _save_to_server(self, target: SaveTarget, name: str, source: pd.DataFrame | Relation):
+        work_space, server = self.work_space, target.server
+        name = work_space.safe_table_name(name)
+        cancellation = Cancellation(lambda: (work_space.interrupt(), server.interrupt()))
+
+        def work():
+            work_space.save_to_server(server, target.schema, name, source, cancellation.check)
+            server.reload()
+            if server.room:
+                server.add_live([(target.schema, name)])
+
+        def on_saved(_):
+            self.refresh_catalog()
+            self.log.info(f'Saved table "{target.schema}.{name}" on {server.name}')
+
+        def on_failed(error: Exception):
+            self.refresh_catalog()
+            if not isinstance(error, TaskCancelled):
+                MessageDialog.show_message(self.win, "Could Not Save Table", short_error(error))
 
         self._run_alone(
             work,
-            on_loaded,
+            on_saved,
             on_failed,
-            f"Importing {count} table(s) from {request.connection.name}...",
-            failure_text="Could not import: ",
+            f"Saving {name} on {server.name}...",
+            failure_text="Could not save the table: ",
             cancellation=cancellation,
         )
 
@@ -865,9 +1037,44 @@ class AppController:
         )
 
     def _show_catalog(self, databases: list[DatabaseNode], schema: SchemaSnapshot):
-        self.win.dashboard_page.db_panel.set_catalog(databases)
-        self._schema = schema
+        self.win.dashboard_page.db_panel.set_catalog(databases, self._server_nodes())
+        self._schema = replace(schema, tables=(*schema.tables, *self._live_table_infos()))
         self._mark_current_table()
+
+    def _server_nodes(self) -> list[ServerNode]:
+        """The saved servers. What is known of them was read when they were connected."""
+        nodes = []
+        for connection in self.connector.connections:
+            server = self.connector.server(connection)
+            node = ServerNode("server", connection.name, connection.engine.label, key=connection.id)
+            if server is not None:
+                node.is_open, node.can_write, node.expanded = True, server.can_write, True
+                node.detail = "connected" if server.can_write else "connected, read-only"
+                node.children = [
+                    CatalogNode(
+                        "view" if table.is_view else "table",
+                        table.name,
+                        table.schema,
+                        relation=server.relation(table),
+                        children=[CatalogNode("column", *column) for column in columns],
+                    )
+                    for table, columns in server.live.items()
+                ]
+            nodes.append(node)
+        return nodes
+
+    def _live_table_infos(self) -> list[TableInfo]:
+        return [
+            TableInfo(
+                table.schema,
+                table.name,
+                "view" if table.is_view else "table",
+                tuple(ColumnInfo(*column) for column in columns),
+                server.alias,
+            )
+            for server in self.connector.servers
+            for table, columns in server.live.items()
+        ]
 
     def _read_databases(self) -> list[DatabaseNode]:
         nodes = []
@@ -897,6 +1104,14 @@ class AppController:
 
     def _open_as_sheet(self, relation: Relation) -> bool:
         """Open a table or view from the tree in the table view."""
+        server, table = self._find_live(relation)
+        if server is not None:
+            name = self.work_space.add_live(server, table)
+            if not self.data.show_sheet(name):
+                return False
+            self._mark_current_table()
+            self.usage.add_tables([table.name])
+            return True
         try:
             name = self.work_space.add_relation(relation)
         except duckdb.Error as e:
@@ -1210,17 +1425,36 @@ class AppController:
         work_space = self.work_space
         db, db_name = work_space.db, work_space.db_name
         listed = work_space.pending_names_in(sql)  # Excel sheets whose rows are needed now
+        servers = self.connector.servers_in(sql)
         time = datetime.now()
         seconds = [0.0]
-        cancellation = Cancellation(work_space.interrupt)
+        cancellation = Cancellation(
+            lambda: [each.interrupt() for each in (work_space, *servers)]
+        )
+
+        def run_there(statement) -> tuple[bool, int | None]:
+            for server in servers:
+                is_done, count = server.run_there(db, statement, cancellation.check)
+                if is_done:
+                    return True, count
+            return False, None
 
         def run() -> SQLOutcome:
             work_space.load_sheets(listed)
             start = perf_counter()
             try:
-                return SQLExecutor.execute(db, sql, before_each=cancellation.check)
+                with ExitStack() as attached:
+                    for server in servers:
+                        attached.enter_context(server.attached_to(db, sql, cancellation.check))
+                    return SQLExecutor.execute(db, sql, cancellation.check, run_there)
             finally:
                 seconds[0] = perf_counter() - start
+                if not (SQLExecutor.only_reads(sql) or work_space.is_stopped):
+                    for server in servers:
+                        try:
+                            server.reload()
+                        except ConnectionFailed:
+                            pass  # what is listed stays as it was
 
         def log_run(status: str, message: str, rows: str = ""):
             self.sql_result.log_run(RunEntry(status, seconds[0], message, rows, time))
@@ -1228,6 +1462,8 @@ class AppController:
         def refresh():
             if not SQLExecutor.only_reads(sql):
                 # Even a failed script may have changed tables before it stopped
+                if servers:
+                    self._forget_lost_tables()
                 self.data.reload_changed_tables()
             elif listed:
                 self.data.show_loaded()
@@ -1363,15 +1599,18 @@ class AppController:
 
         work_space = self.work_space
         dialog = AddSheetDialog(
-            find_error=work_space.saved_name_error,
+            find_error=self._target_error,
             default_name=work_space.unused_table_name(self._suggested_name(grid, "_copy")),
-            schemas=work_space.schemas(),
+            targets=self._save_targets(),
             parent=self.win,
         )
         if dialog.exec():
+            if dialog.target.server is not None:
+                self._save_to_server(dialog.target, dialog.name, df)
+                return
             try:
                 table_name = self.run_and_wait(
-                    lambda: work_space.add_saved_sheet(dialog.name, df, dialog.schema),
+                    lambda: work_space.add_saved_sheet(dialog.name, df, dialog.target.schema),
                     f"Saving {dialog.name}...",
                 )
             except (OSError, ValueError, duckdb.Error) as e:
@@ -1452,10 +1691,17 @@ class AppController:
                 self.data.show_loaded()
                 self.refresh_catalog()
 
+        server, table = self._find_live(relation)
+        if server is not None:
+            work_space.add_live(server, table)
+
+        def export() -> list[Path]:
+            if server is not None:
+                server.prepare(table)
+            return work_space.export_table(relation, request)
+
         self.usage.add_tables([relation.name])
-        self._run_export(
-            request, lambda: work_space.export_table(relation, request), refresh=refresh
-        )
+        self._run_export(request, export, refresh=refresh)
 
     def _files_to_replace(self, request: ExportRequest, names: list[str]) -> list[Path]:
         """Files that an export would overwrite. Raises ValueError if it must not."""

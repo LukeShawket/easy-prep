@@ -14,31 +14,44 @@ class PasswordStore:
     def __init__(self):
         self._unsaved: dict[str, str] = {}
 
-    def save(self, key: str, password: str) -> bool:
-        """Returns False if it could only be kept until the app closes."""
-        try:
-            self._keyring().set_password(self.SERVICE, key, password)
-        except Exception:  # every system has errors of its own for this
+    def save(self, key: str, password: str, remember: bool = True) -> bool:
+        """Returns False if it could only be kept until the app closes, though asked for more."""
+        if remember:
+            try:
+                self._keyring().set_password(self.SERVICE, key, password)
+            except Exception:  # every system has errors of its own for this
+                self._unsaved[key] = password
+                return False
+            self._unsaved.pop(key, None)
+        else:
+            self.delete(key)
             self._unsaved[key] = password
-            return False
-        self._unsaved.pop(key, None)
         return True
+
+    def find(self, key: str) -> str | None:
+        """The password, or None if none is known. One can be empty too."""
+        if key in self._unsaved:
+            return self._unsaved[key]
+        for service in (self.SERVICE, self.OLD_SERVICE):
+            try:
+                password = self._keyring().get_password(service, key)
+            except Exception:
+                return None
+            if password is not None:
+                return password
+        return None
 
     def get(self, key: str) -> str:
         """The password, or "" if none is known."""
-        if key in self._unsaved:
-            return self._unsaved[key]
-        try:
-            return self._keyring().get_password(self.SERVICE, key) or ""
-        except Exception:
-            return ""
+        return self.find(key) or ""
 
     def delete(self, key: str):
         self._unsaved.pop(key, None)
-        try:
-            self._keyring().delete_password(self.SERVICE, key)
-        except Exception:
-            pass  # there was none
+        for service in (self.SERVICE, self.OLD_SERVICE):
+            try:
+                self._keyring().delete_password(service, key)
+            except Exception:
+                pass  # there was none
 
     @staticmethod
     def _keyring():

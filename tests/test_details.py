@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 import pandas as pd
-from PyQt6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl
+from PyQt6.QtCore import QEvent, QMimeData, QPoint, Qt, QUrl
 from PyQt6.QtGui import QHelpEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLineEdit, QTableView, QToolTip

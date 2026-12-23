@@ -94,7 +94,7 @@ class CustomTitleBar(WindowTitleBar):
             self.btn_import, "Files...", "Folder..."
         )
         self.btn_connect_db = IconButton(
-            "plug", "Connect DB: import tables from PostgreSQL, MySQL or SQLite"
+            "plug", "Connect DB: use tables of PostgreSQL, MySQL, SQL Server and other servers"
         )
         self.btn_recent = IconButton("history", "Open the last file or database again")
         self.btn_export = IconButton("file-output", "Export data or logs")

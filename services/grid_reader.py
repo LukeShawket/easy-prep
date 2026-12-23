@@ -29,7 +29,7 @@ class GridReader:
 
         condition = cls._condition(content.where)
         columns = cls._columns(db, table_ref)
-        has_ids = cls._has_row_ids(db, table_ref, columns)
+        has_ids = content.is_editable and cls._has_row_ids(db, table_ref, columns)
         total = cls._run_filter(
             db, f"SELECT COUNT(*) FROM {table_ref}{condition}", content.where
         ).fetchall()[0][0]
@@ -50,7 +50,7 @@ class GridReader:
             total_rows=total,
             page=page,
             page_count=page_count,
-            can_edit=has_ids and content.is_editable,
+            can_edit=has_ids,
         )
 
     @classmethod
@@ -69,7 +69,8 @@ class GridReader:
             return content.frame.iloc[positions].reset_index(drop=True)
 
         columns = cls._columns(db, table_ref)
-        order = cls._order(content, columns, cls._has_row_ids(db, table_ref, columns))
+        has_ids = content.is_editable and cls._has_row_ids(db, table_ref, columns)
+        order = cls._order(content, columns, has_ids)
         sql = f"SELECT * FROM {table_ref}{cls._condition(content.where)}{order}"
         if limit is not None:
             sql += f" LIMIT {limit}"

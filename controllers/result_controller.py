@@ -1,6 +1,5 @@
 from collections.abc import Callable
 
-import pandas as pd
 
 from controllers.grid_controller import GridController
 from controllers.log_controller import LogController

@@ -43,6 +43,15 @@ class CatalogNode:
 
 
 @dataclass
+class ServerNode(CatalogNode):
+    """A saved connection to a database outside the app. Its children are the live tables."""
+
+    key: str = ""  # id of the connection
+    is_open: bool = False
+    can_write: bool = False
+
+
+@dataclass
 class DatabaseNode(CatalogNode):
     """An open database. Only the active one lists its contents."""
 

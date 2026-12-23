@@ -70,10 +70,9 @@ class TablePicker(QWidget):
         bottom.addWidget(self.counter)
         bottom.addWidget(self.picked, 1)
         bottom.addWidget(self.btn_clear)
-        self.notice = QLabel(
-            f"{TableSelection.MAX} tables is the most for one import. Untick one to pick another."
-        )
-        self.notice.setObjectName("MutedText")
+        self.notice = QLabel()
+        self.notice.setObjectName("WarningText")
+        self.notice.setWordWrap(True)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -99,6 +98,11 @@ class TablePicker(QWidget):
         self.schema_combo.blockSignals(False)
         self.search.clear()
         self._show_schema()
+
+    def set_limit(self, limit: int | None):
+        """The most that can be picked. None is no limit. What is picked stays."""
+        self.selection.limit = limit
+        self._update()
 
     def clear(self):
         self.selection.clear()
@@ -148,7 +152,16 @@ class TablePicker(QWidget):
             item.setFlags(flags)
         self.list.blockSignals(False)
         self.list.viewport().update()
-        self.counter.setText(f"Selected: {len(self.selection)} / {TableSelection.MAX}")
+        limit, excess = self.selection.limit, self.selection.excess
+        self.counter.setText(
+            f"Selected: {len(self.selection)}" + ("" if limit is None else f" / {limit}")
+        )
         self.picked.set_full_text(", ".join(".".join(key) for key in self.selection))
         self.btn_clear.setEnabled(len(self.selection) > 0)
+        if excess:
+            self.notice.setText(
+                f"Only {limit} more can be live. Untick {excess}, or copy the tables instead."
+            )
+        elif is_full:
+            self.notice.setText("That is the most that can be live. Untick one to pick another.")
         self.notice.setVisible(is_full)

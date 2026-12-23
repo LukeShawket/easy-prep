@@ -7,6 +7,8 @@ from controllers.grid_controller import GridController
 from controllers.log_controller import LogController
 from models.grid import GridContent, GridPage, GridState
 from models.history import Step
+from services.cancellation import Cancellation, TaskCancelled
+from services.server_errors import ConnectionFailed
 from services.table_changer import TableChanger
 from views.confirm_dialog import ConfirmDialog
 
@@ -31,18 +33,29 @@ class DataController(GridController):
     def _on_table_changed(self):
         self._on_schema_changed()
 
-    def show_sheet(self, name: str) -> bool:
+    def show_sheet(self, name: str, bring_up: bool = True) -> bool:
         """Open a table or view of the workspace."""
         work_space = self.work_space
+        server = work_space.server_of(name)
         try:
-            if work_space.is_pending(name):  # its first rows come from the Excel file
+            if server is not None:
+                cancellation = Cancellation(server.interrupt)
+                self.run_task(
+                    lambda: work_space.select_sheet(name, cancellation.check),
+                    f"Reading {name}...",
+                    cancellation,
+                )
+            elif work_space.is_pending(name):  # its first rows come from the Excel file
                 self.run_task(lambda: work_space.select_sheet(name), f"Opening {name}...")
             else:
                 work_space.select_sheet(name)
-        except (OSError, ValueError, duckdb.Error) as e:
+        except TaskCancelled:
+            self.log.info("Cancelled")
+            return False
+        except (OSError, ValueError, ConnectionFailed, duckdb.Error) as e:
             self.report_error(f"Could not open {name}", e)
             return False
-        if not self.show(self.work_space.sheet_content(name)):
+        if not self.show(self.work_space.sheet_content(name), bring_up=bring_up):
             return False
         self.log.info(f"Table: {name}")
         return True
@@ -120,7 +133,7 @@ class DataController(GridController):
     def _content_to_change(self) -> GridContent | None:
         """The table on screen, once all of it is in the database."""
         content = self.state.content
-        if content is None or content.sheet is None or not self.load_all(content):
+        if content is None or not content.is_editable or not self.load_all(content):
             return None
         return content
 
@@ -184,6 +197,10 @@ class DataController(GridController):
         if not name:
             if content is None:
                 self.show(None, bring_up=False)  # the last table is gone
+            return
+        if self.work_space.server_of(name) is not None:
+            if self.show_sheet(name, bring_up=False) and content is not None:
+                self.show(replace(content, page=0), bring_up=False)
             return
         try:
             self.work_space.select_sheet(name)

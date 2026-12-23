@@ -1,3 +1,5 @@
+from collections.abc import Iterable
+
 from PyQt6.QtCore import QElapsedTimer, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QGuiApplication
 from PyQt6.QtWidgets import (
@@ -10,7 +12,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from models.catalog import CatalogNode, DatabaseNode, Relation
+from models.catalog import CatalogNode, DatabaseNode, Relation, ServerNode
 from views.detail_delegate import DETAIL_ROLE, DetailDelegate
 from views.icons import IconButton, themed_icon
 from views.theme import theme_manager
@@ -19,6 +21,8 @@ NODE_ROLE = Qt.ItemDataRole.UserRole
 # Kind of node -> icon
 ICONS = {
     "database": "database",
+    "servers": "plug",
+    "server": "unplug",
     "schema": "layers",
     "folder": "folder",
     "table": "table",
@@ -30,7 +34,12 @@ ICONS = {
 
 
 class DatabasePanel(QFrame):
-    """Tree of the open databases, with the schemas, tables and views of the active one."""
+    """Tree of the open databases, with the schemas, tables and views of the active one.
+
+    Below them are the saved servers, with the tables of theirs that are live.
+    """
+
+    SERVERS = "Servers"
 
     open_requested = pyqtSignal(object)  # Relation
     query_requested = pyqtSignal(object)  # Relation
@@ -46,12 +55,20 @@ class DatabasePanel(QFrame):
     rename_requested = pyqtSignal()
     create_requested = pyqtSignal()
     drop_requested = pyqtSignal(int)  # key of any database
+    copy_to_server_requested = pyqtSignal(object)  # Relation
+    # These have the id of a connection
+    connect_requested = pyqtSignal(str)
+    server_tables_requested = pyqtSignal(str)
+    disconnect_requested = pyqtSignal(str)
+    live_removed = pyqtSignal(object)  # Relation
+    copy_live_requested = pyqtSignal(object)  # Relation
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("Card")
         self.setMinimumWidth(150)
         self._active: Relation | None = None
+        self._can_send = False  # there is a server that tables can be copied to
         self._last_switch = QElapsedTimer()
 
         layout = QVBoxLayout(self)
@@ -93,19 +110,25 @@ class DatabasePanel(QFrame):
 
     # --- Public API ---
 
-    def set_catalog(self, databases: list[DatabaseNode]):
+    def set_catalog(self, databases: list[DatabaseNode], servers: Iterable[ServerNode] = ()):
         """Show the open databases, keeping whatever the user has expanded or closed."""
-        # Paths leave out the database, so renaming it doesn't collapse the tree
+        servers = list(servers)
+        self._can_send = any(server.is_open and server.can_write for server in servers)
         known = {
-            path[1:]: item.isExpanded()
+            self._memory_key(path): item.isExpanded()
             for path, item in self._walk()
-            if not self._is_inactive(item.data(0, NODE_ROLE))
+            if item.childCount() and not self._is_inactive(item.data(0, NODE_ROLE))
         }
         scroll = self.tree.verticalScrollBar().value()
 
         self.tree.clear()
         for database in databases:
             self._add_node(self.tree.invisibleRootItem(), database, (), known)
+        if servers:
+            heading = CatalogNode(
+                "servers", self.SERVERS, str(len(servers)), expanded=True, children=servers
+            )
+            self._add_node(self.tree.invisibleRootItem(), heading, (), known)
         self.btn_save.setVisible(any(node.is_active and node.is_temp for node in databases))
         self._mark_active()
         self.tree.verticalScrollBar().setValue(scroll)
@@ -116,6 +139,11 @@ class DatabasePanel(QFrame):
         self._mark_active()
 
     # --- Tree building ---
+
+    @classmethod
+    def _memory_key(cls, path: tuple) -> tuple:
+        """Leaves out the database, so renaming it doesn't collapse the tree."""
+        return path if path[0] == cls.SERVERS else path[1:]
 
     def _add_node(self, parent: QTreeWidgetItem, node: CatalogNode, path: tuple, known: dict):
         path = (*path, node.name)
@@ -132,11 +160,18 @@ class DatabasePanel(QFrame):
             item.setToolTip(0, f"{hint}{node.path}")
         for child in node.children:
             self._add_node(item, child, path, known)
-        item.setExpanded(known.get(path[1:], node.expanded))
+        if isinstance(node, ServerNode):
+            hint = "" if node.is_open else "Click to connect\n"
+            item.setToolTip(0, f"{hint}{node.name} ({node.detail})")
+        item.setExpanded(known.get(self._memory_key(path), node.expanded))
 
     @staticmethod
     def _draw_icon(item: QTreeWidgetItem):
-        item.setIcon(0, themed_icon(ICONS[item.data(0, NODE_ROLE).kind], "muted"))
+        node = item.data(0, NODE_ROLE)
+        if isinstance(node, ServerNode) and node.is_open:
+            item.setIcon(0, themed_icon("plug", "active"))
+        else:
+            item.setIcon(0, themed_icon(ICONS[node.kind], "muted"))
 
     def _on_theme_changed(self):
         for _, item in self._walk():
@@ -179,21 +214,29 @@ class DatabasePanel(QFrame):
             self._last_switch.start()
             # Later: switching rebuilds the tree, which is still handling this click
             QTimer.singleShot(0, lambda: self.select_requested.emit(node.key))
+        elif isinstance(node, ServerNode) and not node.is_open:
+            self._last_switch.start()
+            QTimer.singleShot(0, lambda: self.connect_requested.emit(node.key))
 
     def _on_activated(self, item: QTreeWidgetItem):
         node = item.data(0, NODE_ROLE)
-        if self._is_inactive(node):
-            self._on_clicked(item)
+        if self._is_inactive(node) or isinstance(node, ServerNode) and not node.is_open:
+            if not self._is_second_click():
+                self._on_clicked(item)
             return
-        if self._last_switch.isValid() and not self._last_switch.hasExpired(
-            QGuiApplication.styleHints().mouseDoubleClickInterval()
-        ):
-            return  # the second click of a double-click that switched databases
+        if self._is_second_click():
+            return
         relation = node.relation
         if relation is not None:
             self.open_requested.emit(relation)
         else:
             item.setExpanded(not item.isExpanded())
+
+    def _is_second_click(self) -> bool:
+        """Whether this belongs to a double-click that switched databases or connected."""
+        return self._last_switch.isValid() and not self._last_switch.hasExpired(
+            QGuiApplication.styleHints().mouseDoubleClickInterval()
+        )
 
     def _show_menu(self, position):
         item = self.tree.itemAt(position)
@@ -203,6 +246,10 @@ class DatabasePanel(QFrame):
         menu = QMenu(self)
         if isinstance(node, DatabaseNode):
             self._add_database_actions(menu, node)
+        elif isinstance(node, ServerNode):
+            self._add_server_actions(menu, node)
+        elif self._server_of(item) is not None:
+            self._add_live_actions(menu, node)
         else:
             self._add_object_actions(menu, node)
         menu.exec(self.tree.viewport().mapToGlobal(position))
@@ -241,29 +288,85 @@ class DatabasePanel(QFrame):
             lambda: self.drop_requested.emit(node.key),
         )
 
+    @staticmethod
+    def _server_of(item: QTreeWidgetItem) -> ServerNode | None:
+        """The server that something in the tree belongs to."""
+        while item is not None:
+            node = item.data(0, NODE_ROLE)
+            if isinstance(node, ServerNode):
+                return node
+            item = item.parent()
+        return None
+
+    def _add_server_actions(self, menu: QMenu, node: ServerNode):
+        if not node.is_open:
+            menu.addAction(
+                themed_icon("plug"), "Connect", lambda: self.connect_requested.emit(node.key)
+            )
+        menu.addAction(
+            themed_icon("import"),
+            "Import Tables..." if node.is_open else "Connection Settings...",
+            lambda: self.server_tables_requested.emit(node.key),
+        )
+        if node.is_open:
+            menu.addAction(
+                themed_icon("unplug"),
+                "Disconnect",
+                lambda: self.disconnect_requested.emit(node.key),
+            )
+
+    def _add_live_actions(self, menu: QMenu, node: CatalogNode):
+        clipboard = QGuiApplication.clipboard()
+        if node.relation is not None:
+            self._add_reading_actions(menu, node)
+            menu.addAction(
+                themed_icon("import"),
+                "Copy into Local Database",
+                lambda: self.copy_live_requested.emit(node.relation),
+            )
+            menu.addSeparator()
+        menu.addAction(themed_icon("copy"), "Copy Name", lambda: clipboard.setText(node.name))
+        if node.relation is not None:
+            menu.addSeparator()
+            menu.addAction(
+                themed_icon("x"),
+                "Remove from List",
+                lambda: self.live_removed.emit(node.relation),
+            )
+
+    def _add_reading_actions(self, menu: QMenu, node: CatalogNode):
+        """For tables and views, wherever they are."""
+        menu.addAction(
+            themed_icon("table-2"),
+            "Open Data",
+            lambda: self.open_requested.emit(node.relation),
+        )
+        menu.addAction(
+            themed_icon("square-terminal"),
+            "Query in SQL Editor",
+            lambda: self.query_requested.emit(node.relation),
+        )
+        menu.addAction(
+            themed_icon("info"),
+            "View Schema" if node.kind == "view" else "Table Schema",
+            lambda: self.schema_requested.emit(node.relation),
+        )
+        menu.addAction(
+            themed_icon("file-output"),
+            "Export...",
+            lambda: self.export_requested.emit(node.relation),
+        )
+
     def _add_object_actions(self, menu: QMenu, node: CatalogNode):
         clipboard = QGuiApplication.clipboard()
         if node.relation is not None:
-            menu.addAction(
-                themed_icon("table-2"),
-                "Open Data",
-                lambda: self.open_requested.emit(node.relation),
-            )
-            menu.addAction(
-                themed_icon("square-terminal"),
-                "Query in SQL Editor",
-                lambda: self.query_requested.emit(node.relation),
-            )
-            menu.addAction(
-                themed_icon("info"),
-                "View Schema" if node.kind == "view" else "Table Schema",
-                lambda: self.schema_requested.emit(node.relation),
-            )
-            menu.addAction(
-                themed_icon("file-output"),
-                "Export...",
-                lambda: self.export_requested.emit(node.relation),
-            )
+            self._add_reading_actions(menu, node)
+            if self._can_send:
+                menu.addAction(
+                    themed_icon("plug"),
+                    "Copy to Server...",
+                    lambda: self.copy_to_server_requested.emit(node.relation),
+                )
             menu.addSeparator()
         if node.kind == "schema":
             menu.addAction(

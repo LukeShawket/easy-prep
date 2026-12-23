@@ -501,6 +501,11 @@ QLabel#ErrorText {
     color: $error;
 }
 
+QLabel#WarningText {
+    font-size: 12px;
+    color: $warning;
+}
+
 QFrame#Divider {
     background-color: $border;
     border: none;

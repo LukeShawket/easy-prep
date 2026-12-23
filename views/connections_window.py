@@ -1,4 +1,5 @@
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from typing import Any
 
 from PyQt6.QtCore import Qt
@@ -9,14 +10,17 @@ from PyQt6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QRadioButton,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from models.db_connection import KINDS, DbConnection, ImportRequest
+from models.db_connection import DbConnection, ImportRequest
+from models.brand import APP_NAME
 from services.data_worker import DataWorker
 from services.db_connector import DbConnector
+from services.live_server import LiveServer
 from services.sql_errors import short_error
 from views.confirm_dialog import ConfirmDialog
 from views.connection_form import ConnectionForm
@@ -24,6 +28,7 @@ from views.detail_delegate import DETAIL_ROLE, DetailDelegate
 from views.elided_label import ElidedLabel
 from views.frameless_dialog import FramelessDialog
 from views.icons import IconButton, themed_icon
+from views.password_dialog import PasswordDialog
 from views.spinner import Spinner
 from views.table_picker import TablePicker
 
@@ -45,9 +50,11 @@ class ConnectionsWindow(FramelessDialog):
         worker: DataWorker,
         local_schemas: Iterable[str],
         parent=None,
+        connection: DbConnection | None = None,
     ):
+        """`connection` is the one to show first."""
         super().__init__("Connect to a Database", parent)
-        self.setFixedSize(900, 620)
+        self.setFixedSize(920, 680)
         self.request: ImportRequest | None = None
         self._connector = connector
         self._worker = worker
@@ -67,11 +74,9 @@ class ConnectionsWindow(FramelessDialog):
         self.body.addLayout(columns, 1)
         self.body.addLayout(self._build_footer(local_schemas))
 
-        self._show_list()
-        if connector.connections:
-            self.list.setCurrentRow(0)
-        else:
-            self._show_current()
+        shown = connection or next(iter(connector.connections), None)
+        self._show_list(shown.id if shown else None)
+        self._show_current()
 
     # --- Building ---
 
@@ -99,8 +104,8 @@ class ConnectionsWindow(FramelessDialog):
     def _build_empty_page(self) -> QWidget:
         page, layout = self._page()
         text = QLabel(
-            "Copy tables from PostgreSQL, MySQL or SQLite into your workspace.\n\n"
-            "Easy Prep only ever reads from them. It can't change anything there."
+            "Connect to PostgreSQL, MySQL, SQLite, SQL Server, Oracle, Snowflake and more.\n\n"
+            "Copy tables into your workspace, or work with them live on the server."
         )
         text.setObjectName("MutedText")
         text.setWordWrap(True)
@@ -121,9 +126,6 @@ class ConnectionsWindow(FramelessDialog):
         self.btn_discard.clicked.connect(self._show_current)
         self.btn_save = self._button("save", "Save this connection", "Save", primary=True)
         self.btn_save.clicked.connect(self._save)
-        note = QLabel("The password goes into your system's own password store.")
-        note.setObjectName("MutedText")
-        note.setWordWrap(True)
         buttons = QHBoxLayout()
         buttons.addWidget(self.btn_test)
         buttons.addStretch()
@@ -132,7 +134,6 @@ class ConnectionsWindow(FramelessDialog):
         layout.addWidget(self.form_title)
         layout.addSpacing(6)
         layout.addWidget(self.form)
-        layout.addWidget(note)
         layout.addSpacing(6)
         layout.addLayout(buttons)
         layout.addStretch()
@@ -159,12 +160,29 @@ class ConnectionsWindow(FramelessDialog):
         buttons.addStretch()
         self.picker = TablePicker()
         self.picker.changed.connect(self._update_import)
+        self.mode_copy = QRadioButton("Copy tables into the local database")
+        self.mode_copy.setChecked(True)
+        self.mode_copy.toggled.connect(self._on_mode_changed)
+        self.mode_live = QRadioButton(
+            f"Use the live tables on the server (at most {LiveServer.MAX_LIVE})"
+        )
+        self.mode_hint = QLabel()
+        self.mode_hint.setObjectName("MutedText")
+        self.mode_hint.setWordWrap(True)
+        self.modes = QWidget()
+        self.modes.setObjectName("FormInput")
+        modes = QVBoxLayout(self.modes)
+        modes.setContentsMargins(0, 0, 0, 0)
+        modes.setSpacing(5)
+        for widget in (self.mode_copy, self.mode_live, self.mode_hint):
+            modes.addWidget(widget)
         layout.addWidget(self.title)
         layout.addWidget(self.address)
         layout.addSpacing(4)
         layout.addLayout(buttons)
         layout.addSpacing(6)
         layout.addWidget(self.picker, 1)
+        layout.addWidget(self.modes)
         self.not_connected = QFrame()  # keeps the buttons at the top while there is no picker
         self.not_connected.setObjectName("FormInput")
         layout.addWidget(self.not_connected, 1)
@@ -223,8 +241,12 @@ class ConnectionsWindow(FramelessDialog):
 
     def _current(self) -> DbConnection | None:
         item = self.list.currentItem()
-        key = item.data(ID_ROLE) if item else None
-        return next((c for c in self._connector.connections if c.id == key), None)
+        return self._connector.find(item.data(ID_ROLE)) if item else None
+
+    def _server(self) -> LiveServer | None:
+        """The one that is shown, if it is connected."""
+        connection = self._current()
+        return self._connector.server(connection) if connection else None
 
     def _show_list(self, current_id: str | None = None):
         """List the connections again, and stay on the same one unless told otherwise."""
@@ -233,10 +255,10 @@ class ConnectionsWindow(FramelessDialog):
         self.list.blockSignals(True)
         self.list.clear()
         for connection in self._connector.connections:
-            is_open = self._connector.tables(connection) is not None
+            is_open = self._connector.server(connection) is not None
             item = QListWidgetItem(connection.name, self.list)
             item.setData(ID_ROLE, connection.id)
-            item.setData(DETAIL_ROLE, "connected" if is_open else KINDS[connection.kind])
+            item.setData(DETAIL_ROLE, "connected" if is_open else connection.engine.label)
             item.setIcon(themed_icon("plug" if is_open else "database", "active" if is_open else "muted"))
             if connection.id == current_id:
                 self.list.setCurrentItem(item)
@@ -249,16 +271,20 @@ class ConnectionsWindow(FramelessDialog):
             self.pages.setCurrentIndex(0)
             self._update_import()
             return
-        tables = self._connector.tables(connection)
-        is_open = tables is not None
+        server = self._server()
+        is_open = server is not None
+        tables = server.tables if server else []
         self.title.set_full_text(connection.name)
-        self.address.set_full_text(f"{KINDS[connection.kind]}   {connection.address}")
-        self.btn_connect.setToolTip(f"Connect to {connection.name}, only for reading")
+        rights = "" if server is None or server.can_write else "   (read-only account)"
+        self.address.set_full_text(f"{connection.engine.label}   {connection.address}{rights}")
+        self.btn_connect.setToolTip(f"Connect to {connection.name}")
         self.btn_connect.setVisible(not is_open)
         self.btn_disconnect.setVisible(is_open)
         self.picker.setVisible(is_open)
+        self.modes.setVisible(is_open)
         self.not_connected.setVisible(not is_open)
-        self.picker.set_tables(tables or (), connection.usual_schema)
+        self.picker.set_tables(tables, connection.usual_schema)
+        self._on_mode_changed()
         if is_open and not tables:
             self._say("There are no tables here that this user may see.")
         self.pages.setCurrentIndex(2)
@@ -317,7 +343,10 @@ class ConnectionsWindow(FramelessDialog):
         connection, password = self.form.connection(), self.form.new_password()
         self._run(
             lambda: self._connector.test(connection, password),
-            lambda count: self._say(f"It works. {count:,} tables and views can be read."),
+            lambda server: self._say(
+                f"It works. {len(server.tables):,} tables and views can be read"
+                + ("." if server.can_write else ", and nothing can be changed there.")
+            ),
             "Testing the connection...",
         )
 
@@ -341,7 +370,7 @@ class ConnectionsWindow(FramelessDialog):
                 "Saved."
                 if is_kept
                 else "Saved, but this system has no password store that can be used. The password "
-                "is forgotten when Easy Prep closes."
+                f"is forgotten when {APP_NAME} closes."
             )
 
         self._run(lambda: self._connector.save(connection, password), show, "Saving...")
@@ -363,32 +392,73 @@ class ConnectionsWindow(FramelessDialog):
             )
 
     def _connect(self):
-        connection = self._current()
+        connection, password = self._current(), None
+        if self._connector.needs_password(connection):
+            dialog = PasswordDialog(connection.name, connection.address, self)
+            if not dialog.exec():
+                return
+            password = dialog.password.text()
+            if dialog.remember.isChecked():
+                connection = replace(connection, remember=True)
 
-        def show(tables):
+        def work():
+            if password is not None and connection.remember:
+                self._connector.save(connection)
+            return self._connector.connect(connection, password)
+
+        def show(_):
             self._show_list()
             self._show_current()
 
-        self._run(
-            lambda: self._connector.connect(connection), show, f"Connecting to {connection.name}..."
-        )
+        self._run(work, show, f"Connecting to {connection.name}...")
 
     def _disconnect(self):
         self._connector.disconnect(self._current())
         self._show_list()
         self._show_current()
 
+    def _on_mode_changed(self):
+        server, is_live = self._server(), self.mode_live.isChecked()
+        if server is None:
+            return
+        self.picker.set_limit(server.room if is_live else None)
+        if not is_live:
+            hint = "The copies are yours to change. The tables on the server stay as they are."
+        elif server.can_write:
+            hint = (
+                "Nothing is copied. Your account can change this database, and SQL that you run "
+                "on these tables does so at once."
+            )
+        else:
+            hint = "Nothing is copied. Your account can read these tables, but not change them."
+        if is_live and server.live:
+            hint += f" {len(server.live)} of its tables are live already."
+        self.mode_hint.setText(hint)
+        self._update_import()
+
     def _update_import(self):
         """Offer to import once there is something picked."""
         is_picking = self.pages.currentIndex() == 2 and not self.picker.isHidden()
-        for widget in (self.schema_label, self.target, self.btn_import):
-            widget.setVisible(is_picking)
+        is_live = self.mode_live.isChecked()
+        self.btn_import.setVisible(is_picking)
+        self.btn_import.setText("Add Live Tables" if is_live else "Import")
+        self.btn_import.setToolTip(
+            "Show the picked tables in the database panel, and leave them on the server"
+            if is_live
+            else "Copy the picked tables into your workspace"
+        )
+        for widget in (self.schema_label, self.target):
+            widget.setVisible(is_picking and not is_live)
+        selection = self.picker.selection
         self.btn_import.setEnabled(
-            is_picking and not self._is_busy and len(self.picker.selection) > 0
+            is_picking and not self._is_busy and len(selection) > 0 and not selection.excess
         )
 
     def _import(self):
         self.request = ImportRequest(
-            self._current(), tuple(self.picker.selection), self.target.currentData()
+            self._current(),
+            tuple(self.picker.selection),
+            self.target.currentData(),
+            is_live=self.mode_live.isChecked(),
         )
         self.accept()

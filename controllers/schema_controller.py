@@ -8,6 +8,7 @@ from controllers.grid_controller import GridController
 from controllers.log_controller import LogController
 from models.catalog import Relation
 from models.grid import GridContent, GridPage, GridState
+from services.live_server import LiveServer
 from services.metadata_reader import MetadataReader
 
 
@@ -41,7 +42,7 @@ class SchemaController(GridController):
         work_space, content = self.work_space, self.state.content
         name = work_space.current_sheet_name
         if name in work_space.entries and (content is None or name != work_space.schema_sheet):
-            self.show_table(work_space.relation(name))
+            self.show_table(work_space.relation(name), work_space.server_of(name))
         else:
             self.reload()
 
@@ -61,8 +62,18 @@ class SchemaController(GridController):
             self.show_database_info,
         )
 
-    def show_table(self, relation: Relation):
+    def show_table(self, relation: Relation, server: LiveServer | None = None):
+        """`server` is the one that the table is on, if it isn't in the database."""
         work_space = self.work_space
+        if server is not None:
+            table = server.table_of(relation)
+            if table is not None:
+                self._describe(
+                    f"Schema: {'.'.join(relation)}",
+                    lambda: pd.DataFrame(server.live[table], columns=["Column", "Type"]),
+                    lambda: self.show_table(relation, server),
+                )
+            return
         if work_space.is_pending(relation.name) and not self.load_all(
             work_space.sheet_content(relation.name)
         ):

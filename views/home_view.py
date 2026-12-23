@@ -19,6 +19,7 @@ class HomeView(QWidget):
     open_file_requested = pyqtSignal()
     open_folder_requested = pyqtSignal()
     recent_selected = pyqtSignal(str)
+    server_selected = pyqtSignal(str)  # id of a connection
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -108,8 +109,11 @@ class HomeView(QWidget):
         self.drop_zone.style().unpolish(self.drop_zone)
         self.drop_zone.style().polish(self.drop_zone)
 
-    def show_recent(self, recent: list[tuple[str, str]]):
-        """List the files, folders and databases that were opened last, and when that was."""
+    def show_recent(self, recent: list[tuple[str, str]], servers: list[tuple[str, str, str, str]]):
+        """List the files, folders and databases that were opened last, and when that was.
+
+        Below them come the saved servers, as (id, name, address, kind of database).
+        """
         while (item := self._recent_rows.takeAt(0)) is not None:
             item.widget().hide()
             item.widget().deleteLater()  # later, as one of them may just have been clicked
@@ -125,8 +129,12 @@ class HomeView(QWidget):
             )
             row.clicked.connect(lambda _, chosen=path: self.recent_selected.emit(chosen))
             self._recent_rows.addWidget(row)
-        self._no_recent.setVisible(not recent)
-        self._recent_scroll.setVisible(bool(recent))
+        for connection_id, name, address, kind in servers:
+            row = RowButton("plug", name, address, f"Connect to {name}", trailing=kind)
+            row.clicked.connect(lambda _, chosen=connection_id: self.server_selected.emit(chosen))
+            self._recent_rows.addWidget(row)
+        self._no_recent.setVisible(not (recent or servers))
+        self._recent_scroll.setVisible(bool(recent or servers))
 
     @staticmethod
     def _recent_icon(path: Path) -> str:
@@ -137,7 +145,7 @@ class HomeView(QWidget):
     def _build_recent(self) -> QFrame:
         card, layout = self._build_card("Recently Opened")
 
-        self._no_recent = QLabel("Files and databases you open will be listed here.")
+        self._no_recent = QLabel("Files, databases and servers you open will be listed here.")
         self._no_recent.setObjectName("MutedText")
         self._no_recent.setWordWrap(True)
         self._no_recent.setContentsMargins(10, 0, 10, 0)

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 import duckdb
 import pandas as pd
-from duckdb import DuckDBPyConnection, StatementType
+from duckdb import DuckDBPyConnection, Statement, StatementType
 
 
 @dataclass(frozen=True)
@@ -36,9 +36,17 @@ class SQLExecutor:
 
     @classmethod
     def execute(
-        cls, db: DuckDBPyConnection, sql: str, before_each: Callable[[], None] = lambda: None
+        cls,
+        db: DuckDBPyConnection,
+        sql: str,
+        before_each: Callable[[], None] = lambda: None,
+        run_elsewhere: Callable[[Statement], tuple[bool, int | None]] = lambda _: (False, None),
     ) -> SQLOutcome:
-        """Run every statement of a script, in order. `before_each` can raise to end it."""
+        """Run every statement of a script, in order. `before_each` can raise to end it.
+
+        `run_elsewhere` may take a statement over, such as one for a server that DuckDB can't
+        reach. It returns whether it did, and how many rows it changed.
+        """
         cleaned = (sql or "").strip()
         if not cleaned:
             raise ValueError("SQL query is empty.")
@@ -49,9 +57,18 @@ class SQLExecutor:
         frame, affected = None, None
         for number, statement in enumerate(statements, start=1):
             before_each()
+            is_done, count = run_elsewhere(statement)
+            if is_done:
+                frame = None
+                if count is not None:
+                    affected = (affected or 0) + count
+                continue
             result = db.execute(statement)
             columns = [(column[0], str(column[1])) for column in result.description or ()]
             is_status = columns in ([], [("Success", "BOOLEAN")])
+            if columns == [("rowcount", "BIGINT")]:  # from MySQL, for any kind of statement
+                is_status = statement.type not in cls._CHANGING[:4]
+                columns = [] if is_status else [("Count", "BIGINT")]
             if statement.type in cls._CHANGING and columns == [("Count", "BIGINT")]:
                 rows = result.fetchall()
                 if rows:

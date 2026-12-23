@@ -249,7 +249,19 @@ class SQLCompleter:
         if not before or not before[-1].is_name:
             return []
         owner = before[-1].name
+        on_server = [table for table in schema.tables if table.server.lower() == owner.lower()]
+        if on_server:
+            names = sorted({table.schema for table in on_server})
+            return [CompletionItem(n, cls._quote(n, schema), "schema") for n in names]
         if len(before) > 2 and before[-2].text == "." and before[-3].is_name:
+            server = before[-3].name.lower()
+            tables = [
+                CompletionItem(table.name, cls._quote(table.name, schema), table.kind)
+                for table in schema.tables
+                if table.server.lower() == server and table.schema.lower() == owner.lower()
+            ]
+            if tables:
+                return tables
             table = schema.find_table(owner, before[-3].name)
             return cls._columns([table], schema) if table else []
 
@@ -262,7 +274,7 @@ class SQLCompleter:
         return [
             CompletionItem(table.name, cls._quote(table.name, schema), table.kind)
             for table in schema.tables
-            if table.schema.lower() == owner.lower()
+            if table.schema.lower() == owner.lower() and not table.server
         ]
 
     @classmethod
@@ -300,14 +312,18 @@ class SQLCompleter:
 
     @classmethod
     def _tables(cls, tables, schema) -> list[CompletionItem]:
+        def places(table: TableInfo) -> list[str]:
+            """What has to come before its name."""
+            if table.server:
+                return [table.server, table.schema]
+            return [] if table.schema == "main" else [table.schema]
+
         return [
             CompletionItem(
                 table.name,
-                cls._quote(table.name, schema)
-                if table.schema == "main"
-                else f"{cls._quote(table.schema, schema)}.{cls._quote(table.name, schema)}",
+                ".".join(cls._quote(name, schema) for name in (*places(table), table.name)),
                 table.kind,
-                "" if table.schema == "main" else table.schema,
+                ".".join(places(table)),
             )
             for table in tables
         ]

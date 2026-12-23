@@ -11,6 +11,7 @@ from models.grid import GridContent, GridPage, GridState
 from models.history import Step
 from models.workspace import WorkSpace
 from services.grid_reader import FilterError
+from services.server_errors import ConnectionFailed
 from services.sql_errors import short_error
 from views.table_view import DataTableView
 
@@ -29,7 +30,7 @@ class GridController:
         self.on_history_changed: Callable[[], None] = lambda: None
         # Runs something that may be slow and returns its result. The app puts in one that
         # keeps the window responding meanwhile.
-        self.run_task: Callable[[Callable, str], Any] = lambda task, text: task()
+        self.run_task: Callable[..., Any] = lambda task, text, cancellation=None: task()
 
         view.filter_requested.connect(self.filter_rows)
         view.sort_requested.connect(self.sort_rows)
@@ -84,13 +85,20 @@ class GridController:
         """
         try:
             size = self.databases.page_rows
-            if page is None:
-                page = self.work_space.read_page(content, size) if content else GridPage()
+            if content is None:
+                page = GridPage()
+            elif page is None and self.work_space.server_of(content.sheet) is not None:
+                work_space = self.work_space  # and a server may take its time
+                page = self.run_task(
+                    lambda: work_space.read_page(content, size), f"Reading {content.title}..."
+                )
+            elif page is None:
+                page = self.work_space.read_page(content, size)
         except FilterError as e:
             self.view.show_filter_error(str(e))
             self.log.error(f"The filter could not be used: {e}", e)
             return False
-        except duckdb.Error as e:
+        except (OSError, ValueError, ConnectionFailed, duckdb.Error) as e:
             self.report_error(f"Could not open {content.title}", e)
             return False
         self.state.content = replace(content, page=page.page) if content else None
@@ -121,7 +129,7 @@ class GridController:
         work_space, content = self.work_space, self.state.content
         try:
             return self.run_task(lambda: work_space.read_all(content, limit), "Reading the rows...")
-        except (OSError, ValueError, duckdb.Error) as e:
+        except (OSError, ValueError, ConnectionFailed, duckdb.Error) as e:
             self.report_error("Could not read the rows", e)
             return None
 

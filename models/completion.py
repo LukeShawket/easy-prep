@@ -23,6 +23,7 @@ class TableInfo:
     name: str
     kind: str  # "table" or "view"
     columns: tuple[ColumnInfo, ...] = ()
+    server: str = ""  # what SQL calls the server it is on, "" for the user's own tables
 
 
 @dataclass(frozen=True)
@@ -41,9 +42,9 @@ class SchemaSnapshot:
             and (schema is None or table.schema.lower() == schema.lower())
         ]
         # Without a schema, SQL looks in "main" first
-        matches.sort(key=lambda table: table.schema != "main")
+        matches.sort(key=lambda table: (table.server != "", table.schema != "main"))
         return matches[0] if matches else None
 
     @property
     def schemas(self) -> list[str]:
-        return sorted({table.schema for table in self.tables})
+        return sorted({table.schema for table in self.tables if not table.server})
